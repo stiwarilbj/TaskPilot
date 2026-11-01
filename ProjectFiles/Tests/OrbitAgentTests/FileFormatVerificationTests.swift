@@ -93,6 +93,73 @@ final class FileFormatVerificationTests: XCTestCase {
                        "Grouped file checks share one descriptor snapshot and its package index")
     }
 
+    func testFormatFactsAreReusedOnlyForTheSameVerifiedFileVersion() throws {
+        let root = try fixture(), path = root.appendingPathComponent("cached.xlsx")
+        let original = zip(workbookEntries())
+        var changedEntries = workbookEntries()
+        changedEntries[2].1 = changedEntries[2].1.replacingOccurrences(of: "Budget", with: "BudGet")
+        let changed = zip(changedEntries)
+
+        let generation = "format-cache-test-\(UUID().uuidString)"
+        let lease = TaskLease(id: generation), cache = ArtifactFormatFactCache()
+        var directoryParses = 0
+        try TaskOwnership.$current.withValue(lease) {
+            let write = try BoundFileOperation(path,
+                onZIPDirectoryParsed: { directoryParses += 1 }, formatFactCache: cache)
+            let written = try write.replace(with: original, append: false, mustBeAbsent: true)
+            XCTAssertEqual(written.0, original.count)
+            XCTAssertEqual(directoryParses, 1)
+            XCTAssertEqual(cache.count, 1, "A structurally validated native write seeds facts for its committed version")
+
+            func inspectExists() throws -> [String: Any] {
+                let operation = try BoundFileOperation(path,
+                    onZIPDirectoryParsed: { directoryParses += 1 }, formatFactCache: cache)
+                return try operation.inspect(kind: "file_exists", expected: nil).1
+            }
+
+            let first = try inspectExists()
+            XCTAssertEqual((first["file_format"] as? [String: Any])?["format"] as? String, "xlsx")
+            XCTAssertEqual(directoryParses, 1)
+            XCTAssertEqual(cache.count, 1)
+
+            _ = try inspectExists()
+            XCTAssertEqual(directoryParses, 1, "An unchanged object/version/digest reuses its typed structure facts")
+
+            let matchingContents = try BoundFileOperation(path,
+                onZIPDirectoryParsed: { directoryParses += 1 }, formatFactCache: cache)
+                .inspect(kind: "file_contents", expected: original)
+            XCTAssertTrue(matchingContents.0)
+            XCTAssertEqual(directoryParses, 1, "A matching evidence digest may reuse the same attestation")
+
+            // Even if descriptor metadata appears unchanged, an independently
+            // validated digest mismatch retires the cached attestation.
+            XCTAssertNil(cache.proof(generation: generation, path: path.standardizedFileURL.path,
+                parentIdentity: first["parent_identity"] as! String,
+                fileIdentity: first["file_identity"] as! String,
+                fileVersion: first["file_version"] as! String, size: Int64(original.count),
+                validatedDigest: String(repeating: "0", count: 64)))
+            XCTAssertEqual(cache.count, 0)
+            _ = try inspectExists()
+            XCTAssertEqual(directoryParses, 2, "A digest mismatch forces the complete structural validator")
+
+            let handle = try FileHandle(forWritingTo: path)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: changed)
+            try handle.close()
+            let contentsCheck = try BoundFileOperation(path,
+                onZIPDirectoryParsed: { directoryParses += 1 }, formatFactCache: cache)
+                .inspect(kind: "file_contents", expected: changed)
+            XCTAssertTrue(contentsCheck.0)
+            XCTAssertEqual(directoryParses, 3, "An overwrite with a new digest must be revalidated")
+            XCTAssertEqual(cache.count, 1, "Stale facts for the old version are discarded")
+
+            try original.write(to: path, options: .atomic)
+            _ = try inspectExists()
+            XCTAssertEqual(directoryParses, 4, "Replacing the path with a new object forces revalidation")
+            XCTAssertEqual(cache.count, 1)
+        }
+    }
+
     func testArbitraryZipRenamedXLSXDoesNotPassFileCheck() async throws {
         let root = try fixture(), file = root.appendingPathComponent("fake.xlsx")
         let bytes = zip([("readme.txt", "not a workbook", 0)])

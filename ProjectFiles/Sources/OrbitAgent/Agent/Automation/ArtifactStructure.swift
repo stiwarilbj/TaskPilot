@@ -1,17 +1,160 @@
 import Foundation
 
+enum ArtifactStructureFact: String, Hashable {
+    case pdfCatalog = "pdf_catalog"
+    case pdfPages = "pdf_pages"
+    case zipDirectory = "zip_directory"
+    case contentTypes = "content_types"
+    case packageRelationships = "package_relationships"
+    case wordBody = "word_body"
+    case workbookSheets = "workbook_sheets"
+}
+
 /// Private facts, not a promise that arbitrary document content is correct.
-struct ArtifactStructureProof {
+struct ArtifactStructureProof: Equatable {
+    static let validationVersion = 1
     let format: String
     let count: Int
-    var fields: [String: Any] {
-        ["format": format, "verified": true, "validation_version": 1,
-         "scope": "document_structure", "structure_count": count,
-         "facts": Self.facts(format)]
+    let structureFacts: [ArtifactStructureFact]
+
+    init?(format: String, count: Int) {
+        guard count > 0,
+              let profile = (ActionContract.definition["artifact_formats"] as? [String: [String: Any]])?[format],
+              let maximum = profile["maximum_count"] as? Int, count <= maximum,
+              let rawFacts = profile["facts"] as? [String], !rawFacts.isEmpty else { return nil }
+        let facts = rawFacts.compactMap(ArtifactStructureFact.init(rawValue:))
+        guard facts.count == rawFacts.count else { return nil }
+        self.format = format
+        self.count = count
+        structureFacts = facts
     }
-    static func facts(_ format: String) -> [String] {
-        let profiles = ActionContract.definition["artifact_formats"] as! [String: [String: Any]]
-        return profiles[format]?["facts"] as? [String] ?? []
+
+    init?(fields: [String: Any]) {
+        guard let format = fields["format"] as? String,
+              fields["verified"] as? Bool == true,
+              fields["validation_version"] as? Int == Self.validationVersion,
+              fields["scope"] as? String == "document_structure",
+              let count = fields["structure_count"] as? Int,
+              let facts = fields["facts"] as? [String],
+              let proof = Self.init(format: format, count: count), facts == proof.structureFacts.map(\.rawValue) else { return nil }
+        self = proof
+    }
+
+    var fields: [String: Any] {
+        ["format": format, "verified": true, "validation_version": Self.validationVersion,
+         "scope": "document_structure", "structure_count": count,
+         "facts": structureFacts.map(\.rawValue)]
+    }
+}
+
+/// Bounded, task-local structural facts. The digest is retained alongside the
+/// descriptor-derived file version. A later lookup must match the same path,
+/// parent, object, version, size, and (when independently available) digest.
+final class ArtifactFormatFactCache {
+    static let shared = ArtifactFormatFactCache()
+    static let capacity = 32
+
+    struct VersionKey: Hashable {
+        let generation: String
+        let path: String
+        let parentIdentity: String
+        let fileIdentity: String
+        let fileVersion: String
+        let size: Int64
+        let digest: String
+        let validationVersion: Int
+
+        fileprivate var metadata: MetadataKey {
+            MetadataKey(generation: generation, path: path, parentIdentity: parentIdentity,
+                        fileIdentity: fileIdentity, fileVersion: fileVersion, size: size,
+                        validationVersion: validationVersion)
+        }
+    }
+
+    fileprivate struct MetadataKey: Hashable {
+        let generation: String
+        let path: String
+        let parentIdentity: String
+        let fileIdentity: String
+        let fileVersion: String
+        let size: Int64
+        let validationVersion: Int
+    }
+
+    private struct Entry {
+        let key: VersionKey
+        let proof: ArtifactStructureProof
+    }
+
+    private let lock = NSLock()
+    private var activeGeneration: String?
+    private var entries: [MetadataKey: Entry] = [:]
+    private var order: [MetadataKey] = []
+
+    func proof(generation: String, path: String, parentIdentity: String,
+               fileIdentity: String, fileVersion: String, size: Int64,
+               validatedDigest: String? = nil) -> (VersionKey, ArtifactStructureProof)? {
+        lock.lock(); defer { lock.unlock() }
+        activate(generation)
+        let metadata = MetadataKey(generation: generation, path: path, parentIdentity: parentIdentity,
+                                   fileIdentity: fileIdentity, fileVersion: fileVersion, size: size,
+                                   validationVersion: ArtifactStructureProof.validationVersion)
+        discard(path: path, generation: generation, keeping: metadata)
+        guard let entry = entries[metadata] else { return nil }
+        if let validatedDigest, entry.key.digest != validatedDigest {
+            remove(metadata)
+            return nil
+        }
+        return (entry.key, entry.proof)
+    }
+
+    func remember(_ proof: ArtifactStructureProof, key: VersionKey) {
+        guard Self.isDigest(key.digest), key.size >= 0,
+              key.validationVersion == ArtifactStructureProof.validationVersion else { return }
+        lock.lock(); defer { lock.unlock() }
+        activate(key.generation)
+        let metadata = key.metadata
+        discard(path: key.path, generation: key.generation, keeping: metadata)
+        if entries[metadata] == nil { order.append(metadata) }
+        entries[metadata] = Entry(key: key, proof: proof)
+        while order.count > Self.capacity { remove(order[0]) }
+    }
+
+    func discard(path: String, generation: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard activeGeneration == nil || activeGeneration == generation else { return }
+        discard(path: path, generation: generation, keeping: nil)
+    }
+
+    var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return entries.count
+    }
+
+    private func activate(_ generation: String) {
+        if activeGeneration != generation {
+            entries.removeAll(keepingCapacity: true)
+            order.removeAll(keepingCapacity: true)
+            activeGeneration = generation
+        }
+    }
+
+    private func discard(path: String, generation: String, keeping retained: MetadataKey?) {
+        let stale = order.filter { key in
+            key.generation == generation && key.path == path && key != retained
+        }
+        for key in stale { remove(key) }
+    }
+
+    private func remove(_ key: MetadataKey) {
+        entries.removeValue(forKey: key)
+        order.removeAll { $0 == key }
+    }
+
+    private static func isDigest(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102)
+        }
     }
 }
 

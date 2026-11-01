@@ -73,6 +73,16 @@ proof. It reopens the exact object and checks parent identity, file identity,
 version, and size. Any mismatch falls back to fresh inspection. No proof survives
 an applicable mutation, task replacement, or incompatible contract version.
 
+The native inspector also keeps at most 32 small structural-fact records for
+the active task generation. Each record includes the normalized destination,
+parent identity, file identity/version, size, SHA-256 digest, validator version,
+and typed format facts. A repeated check can reuse the facts only after the
+descriptor still reports the same object/version and size. When a complete
+content read independently supplies a digest, it must match the cached digest;
+a mismatch discards the record and runs the full validator. A new version at
+the same destination evicts its prior record. Records are memory-only and are
+cleared when another task generation uses the cache.
+
 ## Output sets and evidence scope
 
 `artifact_acceptance.py` derives a bounded output set from the task ledger's

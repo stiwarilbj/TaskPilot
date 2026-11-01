@@ -46,7 +46,7 @@ enum FileFormatVerifier {
             default: return nil
             }
             try budget.check()
-            return ArtifactStructureProof(format: format, count: count).fields
+            return ArtifactStructureProof(format: format, count: count)?.fields
         } catch ArtifactInspectionBudget.Exhausted.limit { return nil }
     }
 

@@ -41,6 +41,11 @@ final class BoundFileOperation {
             return result
         }
     }
+    private struct FormatInspection {
+        let proof: ArtifactStructureProof?
+        let cacheKey: ArtifactFormatFactCache.VersionKey?
+        var fields: [String: Any]? { proof?.fields }
+    }
     struct InspectionRequest {
         let kind: String
         let expected: Data?
@@ -69,15 +74,18 @@ final class BoundFileOperation {
     private let hook: Hook
     private let downloadStatus: FileInputAvailability.DownloadStatusReader
     private let onZIPDirectoryParsed: () -> Void
+    private let formatFactCache: ArtifactFormatFactCache?
 
     init(_ input: URL, createParents: Bool = false,
          downloadStatus: @escaping FileInputAvailability.DownloadStatusReader = FileInputAvailability.downloadStatus,
          onZIPDirectoryParsed: @escaping () -> Void = {},
+         formatFactCache: ArtifactFormatFactCache? = .shared,
          hook: @escaping Hook = { _ in }) throws {
         self.input = input
         self.hook = hook
         self.downloadStatus = downloadStatus
         self.onZIPDirectoryParsed = onZIPDirectoryParsed
+        self.formatFactCache = formatFactCache
         name = input.lastPathComponent
         guard !name.isEmpty, name != ".", name != ".." else { throw TaskToolError.invalidAction("A file name is required") }
         // Resolve directory aliases once (including macOS /tmp and /var).
@@ -202,7 +210,10 @@ final class BoundFileOperation {
     }
     func read(limit: Int) throws -> Snapshot {
         try checkParent()
-        let (fd, expected) = try openTarget()
+        let opened: (Int32, Identity)
+        do { opened = try openTarget() }
+        catch let conflict as Conflict { discardFormatFacts(); throw conflict }
+        let (fd, expected) = opened
         defer { close(fd) }
         try hook(.bound)
         var data = Data()
@@ -213,13 +224,17 @@ final class BoundFileOperation {
             data.append(part)
         }
         try FileInputAvailability.requireLocal(flags: Self.identity(fd).info.st_flags)
-        let format = try FileFormatVerifier.attestation(fileDescriptor: fd, size: expected.info.st_size,
-            filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed)
-        let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format != nil
+        let knownDigest = Int64(data.count) == expected.info.st_size ? Self.sha256(data) : nil
+        let format = try inspectFormat(fd, identity: expected, validatedDigest: knownDigest)
+        let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format.proof != nil
         try hook(.inspected)
         try checkParent()
-        guard try Self.identity(fd) == expected, try entry(name) == expected else { throw conflict("the file changed during inspection") }
-        return Snapshot(data: data, identity: expected, parent: parentIdentity, fileFormat: format,
+        guard try Self.identity(fd) == expected, try entry(name) == expected else {
+            discardFormatFacts()
+            throw conflict("the file changed during inspection")
+        }
+        retainFormatFacts(format)
+        return Snapshot(data: data, identity: expected, parent: parentIdentity, fileFormat: format.fields,
                         fileFormatValid: formatValid)
     }
     func inspect(kind: String, expected: Data?) throws -> (Bool, [String: Any]) {
@@ -243,6 +258,7 @@ final class BoundFileOperation {
 
         try checkParent()
         guard let initial = try entry(name) else {
+            discardFormatFacts()
             try hook(.inspected)
             try checkParent()
             guard try entry(name) == nil else { throw conflict("the target appeared during inspection") }
@@ -297,18 +313,23 @@ final class BoundFileOperation {
         if needsReadableFile && !isDirectory {
             try FileInputAvailability.requireLocal(flags: Self.identity(fd).info.st_flags)
         }
+        let knownDigest = requests.first(where: { $0.kind == "file_contents" })?.expected.flatMap { expected in
+            identity.info.st_size == Int64(expected.count) && data == expected ? Self.sha256(expected) : nil
+        }
         let format = needsReadableFile && !isDirectory
-            ? try FileFormatVerifier.attestation(fileDescriptor: fd, size: identity.info.st_size,
-                filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed) : nil
-        let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format != nil
+            ? try inspectFormat(fd, identity: identity, validatedDigest: knownDigest)
+            : FormatInspection(proof: nil, cacheKey: nil)
+        let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format.proof != nil
         try hook(.inspected)
         try checkParent()
         guard try Self.identity(fd) == identity, try entry(name) == identity else {
+            discardFormatFacts()
             throw conflict(isDirectory ? "the directory changed during inspection" : "the file changed during inspection")
         }
+        retainFormatFacts(format)
 
         let snapshot = Snapshot(data: data, identity: identity, parent: parentIdentity,
-                                fileFormat: format, fileFormatValid: formatValid)
+                                fileFormat: format.fields, fileFormatValid: formatValid)
         return requests.map { request in
             switch request.kind {
             case "path_absent":
@@ -382,6 +403,60 @@ final class BoundFileOperation {
         fields["content_sha256"] = fileSHA256
         if let format = proof["file_format"] as? [String: Any] { fields["file_format"] = format }
         return fields
+    }
+
+    private func inspectFormat(_ fd: Int32, identity: Identity,
+                               validatedDigest: String?) throws -> FormatInspection {
+        guard FileFormatVerifier.expectedFormat(for: name) != nil else {
+            return FormatInspection(proof: nil, cacheKey: nil)
+        }
+        let size = identity.info.st_size
+        guard size > 0, size <= 64 * 1024 * 1024 else {
+            discardFormatFacts()
+            return FormatInspection(proof: nil, cacheKey: nil)
+        }
+        guard let cache = formatFactCache, let generation = TaskOwnership.current?.id else {
+            let fields = try FileFormatVerifier.attestation(fileDescriptor: fd, size: size,
+                filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed)
+            return FormatInspection(proof: fields.flatMap(ArtifactStructureProof.init(fields:)), cacheKey: nil)
+        }
+
+        if let cached = cache.proof(generation: generation, path: input.standardizedFileURL.path,
+            parentIdentity: parentIdentity.object, fileIdentity: identity.object, fileVersion: identity.version,
+            size: size, validatedDigest: validatedDigest) {
+            return FormatInspection(proof: cached.1, cacheKey: cached.0)
+        }
+
+        let contentDigest = try Self.copyAndHash(fd)
+        guard try Self.identity(fd) == identity else {
+            cache.discard(path: input.standardizedFileURL.path, generation: generation)
+            throw conflict("the file changed while validating its format")
+        }
+        if let validatedDigest, validatedDigest != contentDigest {
+            cache.discard(path: input.standardizedFileURL.path, generation: generation)
+            throw conflict("the file digest changed during format validation")
+        }
+        let fields = try FileFormatVerifier.attestation(fileDescriptor: fd, size: size,
+            filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed)
+        guard let fields, let proof = ArtifactStructureProof(fields: fields) else {
+            cache.discard(path: input.standardizedFileURL.path, generation: generation)
+            return FormatInspection(proof: nil, cacheKey: nil)
+        }
+        return FormatInspection(proof: proof, cacheKey: ArtifactFormatFactCache.VersionKey(
+            generation: generation, path: input.standardizedFileURL.path,
+            parentIdentity: parentIdentity.object, fileIdentity: identity.object,
+            fileVersion: identity.version, size: size, digest: contentDigest,
+            validationVersion: ArtifactStructureProof.validationVersion))
+    }
+
+    private func retainFormatFacts(_ inspection: FormatInspection) {
+        guard let key = inspection.cacheKey, let proof = inspection.proof else { return }
+        formatFactCache?.remember(proof, key: key)
+    }
+
+    private func discardFormatFacts() {
+        guard let cache = formatFactCache, let generation = TaskOwnership.current?.id else { return }
+        cache.discard(path: input.standardizedFileURL.path, generation: generation)
     }
     func replace(with data: Data, append: Bool, mustBeAbsent: Bool) throws -> (Int, [String: Any]) {
         let result = try replaceInternal(with: data, append: append, mustBeAbsent: mustBeAbsent,
@@ -513,6 +588,17 @@ final class BoundFileOperation {
             try hook(.inspected)
             try checkParent(delivered: true)
             guard try Self.identity(staged) == committed, try entry(name) == committed else { throw conflict("the committed destination changed", delivered: true) }
+            if let generation = TaskOwnership.current?.id, let stagedFormat,
+               let proof = ArtifactStructureProof(fields: stagedFormat),
+               let formatFactCache {
+                formatFactCache.remember(proof, key: ArtifactFormatFactCache.VersionKey(
+                    generation: generation, path: input.standardizedFileURL.path,
+                    parentIdentity: parentIdentity.object, fileIdentity: committed.object,
+                    fileVersion: committed.version, size: committed.info.st_size, digest: stagedHash,
+                    validationVersion: ArtifactStructureProof.validationVersion))
+            } else if FileFormatVerifier.expectedFormat(for: name) != nil {
+                discardFormatFacts()
+            }
             // Only discard the displaced original after all verification has
             // succeeded. A post-delivery conflict preserves it for inspection.
             retainDisplaced = false
