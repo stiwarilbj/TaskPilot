@@ -377,11 +377,16 @@ enum ManagedGatewayHost {
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-    private static func writeHealth(_ descriptor: ManagedOpenClawDescriptor, state: String, detail: String, root: URL, gateway: SubprocessSupervisor? = nil, fault: [String: Any]? = nil) {
+    private static func writeHealth(_ descriptor: ManagedOpenClawDescriptor, state: String, detail: String, root: URL,
+                                    gateway: SubprocessSupervisor? = nil, fault: [String: Any]? = nil,
+                                    connectivityEpoch: String? = nil) {
         var json: [String: Any] = ["version":1, "instance_id":descriptor.instanceID,
             "installation_fingerprint":descriptor.installationFingerprint,
             "configuration_fingerprint":descriptor.configurationFingerprint,
             "state":state, "detail":detail, "checked_at":Date().timeIntervalSince1970]
+        if NetworkPathEpochTracker.isValidToken(connectivityEpoch) {
+            json["connectivity_epoch"] = connectivityEpoch
+        }
         if let fault, BackendFaultReports.Event.decode(fault) != nil { json["fault"] = fault }
         for (key, pid) in [("host_identity", getpid()), ("gateway_identity", gateway?.processIdentifier ?? 0)] {
             if let identity = ManagedProcessIdentity.read(pid),
@@ -540,6 +545,7 @@ enum ManagedGatewayHost {
         defer { wake.close() }
         let resources = runtimeURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("OpenClaw/managed")
         var acpVerified = false
+        var connectivityEpoch: String?
         var repair = false
         let faults = BackendTelemetry.current.faults
         var gatewayFault: BackendFaultReports.Link?
@@ -650,6 +656,9 @@ enum ManagedGatewayHost {
                 let request = root.appendingPathComponent("health-request.json")
                 let requestValue = try? PrivateRuntimeMetadata.object(request, maximum: PrivateRuntimeMetadata.requestBytes)
                 let requested = requestValue != nil
+                if NetworkPathEpochTracker.isValidToken(requestValue?["network_epoch"]) {
+                    connectivityEpoch = requestValue?["network_epoch"] as? String
+                }
                 let faultRequested = requestValue?["fault"] as? Bool == true
                 if requested { try? FileManager.default.removeItem(at: request) }
                 // Audits are local CLI/readback work, not provider generation.
@@ -818,7 +827,8 @@ enum ManagedGatewayHost {
                         if let gatewayFault { faults.note(gatewayFault, .terminal) }
                         gatewayFault = nil
                         budget.healthy(); nextHealth = ProcessInfo.processInfo.systemUptime + 30
-                        writeHealth(current, state:"healthy", detail:"Private Gateway connected; ACP compatible", root:root, gateway:gateway)
+                        writeHealth(current, state:"healthy", detail:"Private Gateway connected; ACP compatible", root:root,
+                                    gateway:gateway, connectivityEpoch:connectivityEpoch)
                     } else {
                         // A fresh failed health/ACP check establishes this cause;
                         // slow checks alone never become a provider quota fault.

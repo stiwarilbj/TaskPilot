@@ -5,6 +5,42 @@ import XCTest
 @testable import OrbitAgent
 
 final class ManagedOpenClawTests: XCTestCase {
+    func testNetworkPathEpochAdvancesForAvailabilityAndInterfaceChangesOnly() throws {
+        var tracker = NetworkPathEpochTracker(sessionID: "11111111-1111-4111-8111-111111111111")
+        let wifi = NetworkPathEpochTracker.PathState(available: true, interfaces: ["en0:1:wifi"])
+        let initial = try XCTUnwrap(tracker.observe(wifi))
+        XCTAssertEqual(tracker.revision, 1)
+        XCTAssertTrue(NetworkPathEpochTracker.isValidToken(initial))
+
+        XCTAssertNil(tracker.observe(.init(available: true, interfaces: ["en0:1:wifi", "en0:1:wifi"])),
+                     "Duplicate path notifications must not request another local health refresh")
+        XCTAssertEqual(tracker.revision, 1)
+
+        let interfaceSwitch = try XCTUnwrap(tracker.observe(.init(available: true, interfaces: ["en5:5:ethernet"])))
+        XCTAssertNotEqual(interfaceSwitch, initial)
+        let unavailable = try XCTUnwrap(tracker.observe(.init(available: false, interfaces: [])))
+        XCTAssertNotEqual(unavailable, interfaceSwitch)
+        XCTAssertNil(tracker.observe(.init(available: false, interfaces: [])))
+        let recovered = try XCTUnwrap(tracker.observe(wifi))
+        XCTAssertNotEqual(recovered, unavailable)
+        XCTAssertEqual(tracker.revision, 4)
+
+        var nextProcess = NetworkPathEpochTracker(sessionID: "22222222-2222-4222-8222-222222222222")
+        _ = nextProcess.observe(wifi)
+        XCTAssertNotEqual(nextProcess.token, recovered,
+                          "A prior process's epoch must not validate connectivity in a new process")
+    }
+
+    func testConnectivityHealthMustMatchAValidCurrentNetworkEpoch() {
+        let current = "11111111-1111-4111-8111-111111111111:3"
+        let previous = "11111111-1111-4111-8111-111111111111:2"
+        XCTAssertEqual(OpenClawService.connectivityEpoch(in: ["connectivity_epoch": current], matching: current), current)
+        XCTAssertNil(OpenClawService.connectivityEpoch(in: ["connectivity_epoch": previous], matching: current))
+        XCTAssertNil(OpenClawService.connectivityEpoch(in: ["connectivity_epoch": "3"], matching: current))
+        XCTAssertNil(OpenClawService.connectivityEpoch(in: ["connectivity_epoch": true], matching: current))
+        XCTAssertNil(OpenClawService.connectivityEpoch(in: nil, matching: current))
+    }
+
     func testCLIContractMismatchStopsRepairWithFixedDetail() {
         let detail = ManagedGatewayHost.cliContractAttentionDetail(["causes":["managed_cli_contract"], "detail":"untrusted output"])
         XCTAssertTrue(detail?.contains("repair was withheld") == true)
@@ -430,7 +466,8 @@ final class ManagedOpenClawTests: XCTestCase {
         try JSONSerialization.data(withJSONObject:value).write(to:url)
         let client = try ManagedGatewayHost.registerClient(root:root)
         let runtime = root.appendingPathComponent("runtime")
-        try "#!/bin/sh\nprintf '{\"ok\":true}\\n'\n".write(to:runtime,atomically:true,encoding:.utf8)
+        let runtimeCalls = root.appendingPathComponent("runtime-calls")
+        try "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"\(runtimeCalls.path)\"\nprintf '{\"ok\":true}\\n'\n".write(to:runtime,atomically:true,encoding:.utf8)
         try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:runtime.path)
         let ended = expectation(description:"Gateway descendants drained")
         DispatchQueue.global().async {
@@ -447,6 +484,25 @@ final class ManagedOpenClawTests: XCTestCase {
             Thread.sleep(forTimeInterval:0.02)
         }
         XCTAssertTrue(healthy)
+
+        let networkEpoch = "33333333-3333-4333-8333-333333333333:2"
+        try JSONSerialization.data(withJSONObject: ["network_epoch": networkEpoch])
+            .write(to: root.appendingPathComponent("health-request.json"), options: .atomic)
+        let epochDeadline = ProcessInfo.processInfo.systemUptime + 3
+        var echoedEpoch: String?
+        while echoedEpoch != networkEpoch && ProcessInfo.processInfo.systemUptime < epochDeadline {
+            if let data = try? Data(contentsOf: root.appendingPathComponent("health.json")),
+               let health = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                echoedEpoch = OpenClawService.connectivityEpoch(in: health, matching: networkEpoch)
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(echoedEpoch, networkEpoch,
+                       "The supervisor must publish authenticated health against the requested path epoch")
+        let runtimeArguments = try String(contentsOf: runtimeCalls, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(runtimeArguments.filter { $0.contains("--managed-acp-probe") }.count, 1,
+                       "Refreshing local connectivity must reuse ACP compatibility and make no provider verification call")
+        XCTAssertFalse(runtimeArguments.contains { $0.contains("--check-models") })
         XCTAssertEqual(ManagedGatewayHost.run(descriptorURL:url,runtimeURL:runtime),0)
         XCTAssertEqual(try String(contentsOf:root.appendingPathComponent("launches"),encoding:.utf8).split(separator:"\n").count,1)
         // Supported offline configuration updates must drain the owned tree,

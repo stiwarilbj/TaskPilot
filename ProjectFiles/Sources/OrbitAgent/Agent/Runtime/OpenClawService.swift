@@ -52,6 +52,47 @@ struct LocalReadinessSnapshot: Equatable {
     }
 }
 
+/// A process-scoped epoch for authenticated Gateway connectivity. The UUID
+/// prevents a prior app process's numeric epoch from being mistaken for this
+/// process's path state; duplicate path notifications do not advance it.
+struct NetworkPathEpochTracker {
+    struct PathState: Equatable {
+        let available: Bool
+        let interfaces: [String]
+
+        init(available: Bool, interfaces: [String]) {
+            self.available = available
+            self.interfaces = Array(Set(interfaces)).sorted()
+        }
+    }
+
+    private let sessionID: String
+    private(set) var revision: UInt64 = 0
+    private var previous: PathState?
+
+    init(sessionID: String = UUID().uuidString.lowercased()) {
+        self.sessionID = sessionID
+    }
+
+    var token: String { "\(sessionID):\(revision)" }
+
+    @discardableResult
+    mutating func observe(_ state: PathState) -> String? {
+        guard previous != state else { return nil }
+        previous = state
+        if revision < UInt64.max { revision += 1 }
+        return token
+    }
+
+    static func isValidToken(_ value: Any?) -> Bool {
+        guard let token = value as? String, token.utf8.count <= 57,
+              let separator = token.firstIndex(of: ":"),
+              UUID(uuidString: String(token[..<separator])) != nil,
+              UInt64(token[token.index(after: separator)...]) != nil else { return false }
+        return true
+    }
+}
+
 /// Runs a fixed set of local read-only checks on utility workers. All workers
 /// share one monotonic deadline. Late results are ignored, and the caller can
 /// cancel cancellable checks (the authenticated health subprocess) once that
@@ -140,16 +181,75 @@ final class OpenClawService {
     private var clientFile: URL?
     private var host: SubprocessSupervisor?
     private var wakeObserver: NSObjectProtocol?
+    private let networkEpochLock = NSLock()
+    private let networkHealthRequestLock = NSLock()
+    private var networkEpochTracker = NetworkPathEpochTracker()
+    private var lastNetworkRefreshRequest: (epoch: String, uptime: TimeInterval)?
     private let network = NWPathMonitor()
     init() {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,
-            object:nil, queue:nil) { _ in Self.requestHealthRefresh() }
-        network.pathUpdateHandler = { path in if path.status == .satisfied { Self.requestHealthRefresh() } }
+            object:nil, queue:nil) { [weak self] _ in
+                guard let self else { return }
+                self.forceNetworkHealthRefresh()
+            }
+        network.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map {
+                "\($0.name):\($0.index):\($0.type):\(path.usesInterfaceType($0.type))"
+            }
+            self?.observeNetworkPath(.init(available: path.status == .satisfied, interfaces: interfaces))
+        }
         network.start(queue:DispatchQueue(label:"com.orbitagent.openclaw-network", qos:.utility))
     }
-    private static func requestHealthRefresh() {
-        guard FileManager.default.fileExists(atPath:ManagedOpenClawDescriptor.url.path) else { return }
-        try? Data("{}".utf8).write(to:ManagedOpenClawDescriptor.root.appendingPathComponent("health-request.json"), options:.atomic)
+    private var currentNetworkEpoch: String {
+        networkEpochLock.withLock { networkEpochTracker.token }
+    }
+    private func observeNetworkPath(_ state: NetworkPathEpochTracker.PathState) {
+        let changedEpoch = networkEpochLock.withLock { networkEpochTracker.observe(state) }
+        if let changedEpoch { requestNetworkRefresh(for: changedEpoch) }
+    }
+    private func requestNetworkRefresh(for epoch: String, force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldRequest = networkEpochLock.withLock { () -> Bool in
+            if !force, let last = lastNetworkRefreshRequest,
+               last.epoch == epoch, now - last.uptime < 0.5 { return false }
+            lastNetworkRefreshRequest = (epoch, now)
+            return true
+        }
+        guard shouldRequest else { return }
+        let requested = networkHealthRequestLock.withLock { () -> Bool in
+            // A delayed older callback must not overwrite a request for a newer
+            // path epoch. The newer observer will enqueue its own request.
+            guard currentNetworkEpoch == epoch else { return true }
+            return Self.requestHealthRefresh(networkEpoch: epoch)
+        }
+        if !requested {
+            networkEpochLock.withLock {
+                if lastNetworkRefreshRequest?.epoch == epoch,
+                   lastNetworkRefreshRequest?.uptime == now { lastNetworkRefreshRequest = nil }
+            }
+        }
+    }
+    private func forceNetworkHealthRefresh() {
+        let epoch = currentNetworkEpoch
+        networkHealthRequestLock.withLock {
+            guard currentNetworkEpoch == epoch else { return }
+            _ = Self.requestHealthRefresh(networkEpoch: epoch)
+        }
+    }
+    private func acknowledgeNetworkRefresh(for epoch: String) {
+        networkEpochLock.withLock {
+            if lastNetworkRefreshRequest?.epoch == epoch { lastNetworkRefreshRequest = nil }
+        }
+    }
+    @discardableResult
+    private static func requestHealthRefresh(networkEpoch: String) -> Bool {
+        guard FileManager.default.fileExists(atPath:ManagedOpenClawDescriptor.url.path) else { return false }
+        guard NetworkPathEpochTracker.isValidToken(networkEpoch),
+              let data = try? JSONSerialization.data(withJSONObject: ["network_epoch": networkEpoch]) else { return false }
+        do {
+            try data.write(to:ManagedOpenClawDescriptor.root.appendingPathComponent("health-request.json"), options:.atomic)
+            return true
+        } catch { return false }
     }
 
     deinit {
@@ -216,13 +316,27 @@ final class OpenClawService {
             // neither reset the circuit nor launch a provider generation.
             let healthURL = ManagedOpenClawDescriptor.root.appendingPathComponent("health.json")
             let health = try? PrivateRuntimeMetadata.object(healthURL)
+            let networkEpoch = currentNetworkEpoch
+            let healthClaimsHealthy = health?["state"] as? String == "healthy"
+            let connectivityEpochMatches = Self.connectivityEpoch(in: health, matching: networkEpoch) != nil
+            if connectivityEpochMatches { acknowledgeNetworkRefresh(for: networkEpoch) }
             let matchesInstance = health?["instance_id"] as? String == descriptor.instanceID &&
                 health?["configuration_fingerprint"] as? String == descriptor.configurationFingerprint
-            let ready = health.map { descriptor.acceptsHealth($0) } ?? false
+            let ready = (!healthClaimsHealthy || connectivityEpochMatches) &&
+                (health.map { descriptor.acceptsHealth($0) } ?? false)
             let executableURL = URL(fileURLWithPath: descriptor.executable)
             guard ready else {
+                if healthClaimsHealthy && !connectivityEpochMatches { requestNetworkRefresh(for: networkEpoch) }
+                let detail: String
+                if matchesInstance && healthClaimsHealthy && !connectivityEpochMatches {
+                    detail = "Refreshing authenticated Gateway connectivity for the current network path."
+                } else if matchesInstance {
+                    detail = health?["detail"] as? String ?? "Starting private OpenClaw"
+                } else {
+                    detail = "Starting TaskPilot’s private OpenClaw Gateway"
+                }
                 return OpenClawProbe(executableURL: executableURL, version: descriptor.openclawVersion,
-                    configured: false, detail: matchesInstance ? (health?["detail"] as? String ?? "Starting private OpenClaw") : "Starting TaskPilot’s private OpenClaw Gateway")
+                    configured: false, detail: detail)
             }
 
             // Do not overlap checks with configuration repair or Gateway
@@ -239,9 +353,14 @@ final class OpenClawService {
                     descriptor: descriptor, permit: permit)
             }
             guard readiness.isReady else {
-                Self.requestHealthRefresh()
+                requestNetworkRefresh(for: networkEpoch, force: true)
                 return OpenClawProbe(executableURL: executableURL, version: descriptor.openclawVersion,
                     configured: false, detail: ManagedGatewayHost.localReadinessDetail(readiness))
+            }
+            guard currentNetworkEpoch == networkEpoch else {
+                requestNetworkRefresh(for: currentNetworkEpoch)
+                return OpenClawProbe(executableURL: executableURL, version: descriptor.openclawVersion,
+                    configured: false, detail: "Refreshing authenticated Gateway connectivity after a network-path change.")
             }
             return OpenClawProbe(executableURL: executableURL, version: descriptor.openclawVersion,
                 configured: true, detail: matchesInstance ? (health?["detail"] as? String ?? "Private Gateway connected; ACP compatible") : "Private Gateway connected; ACP compatible")
@@ -249,6 +368,12 @@ final class OpenClawService {
             return OpenClawProbe(executableURL: (try? ManagedOpenClawDescriptor.load()).map { URL(fileURLWithPath:$0.executable) },
                 version:"", configured:false, detail:error.localizedDescription)
         }
+    }
+
+    static func connectivityEpoch(in health: [String: Any]?, matching expected: String) -> String? {
+        guard let value = health?["connectivity_epoch"] as? String,
+              NetworkPathEpochTracker.isValidToken(value), value == expected else { return nil }
+        return value
     }
 
     func takeActivationVerification() -> Bool {
