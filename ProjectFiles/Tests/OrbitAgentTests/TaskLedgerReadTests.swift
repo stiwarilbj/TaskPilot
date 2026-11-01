@@ -38,6 +38,9 @@ final class TaskLedgerReadTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), legacy)
         XCTAssertEqual(fcntl(opened, F_GETFD), -1)
         XCTAssertEqual(errno, EBADF)
+
+        try store.save(queue: snapshot.queue, history: snapshot.history, activeTask: snapshot.activeTask)
+        XCTAssertEqual(try store.load(), snapshot, "Legacy-decoded records remain saveable after preflight estimation")
     }
 
     func testOversizedLedgerFailsBeforeReadingAndRemainsUntouched() throws {

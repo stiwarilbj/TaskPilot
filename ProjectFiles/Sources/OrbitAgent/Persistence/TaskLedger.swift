@@ -227,6 +227,112 @@ struct AgentTaskLedgerSnapshot: Codable, Equatable {
     }
 }
 
+/// Conservative estimate used before JSONEncoder allocates a complete ledger
+/// buffer. String storage is counted in UTF-8 bytes, expanded for JSON escapes,
+/// and paired with per-record allowance for keys, numbers, separators, and
+/// nested metadata. The encoded byte count remains authoritative afterward.
+private struct LedgerEncodingSizeEstimate {
+    private(set) var bytes = 4_096
+
+    mutating func addString(_ value: String?) throws {
+        guard let value else { return }
+        // Foundation writes ordinary Unicode as UTF-8, while JSON syntax and
+        // escaped scalars add a bounded amount. Count that overhead without
+        // constructing an encoded copy of the string.
+        var encodedBytes = value.utf8.count
+        for scalar in value.unicodeScalars {
+            let extraBytes: Int
+            switch scalar.value {
+            case 0x08, 0x09, 0x0A, 0x0C, 0x0D:
+                extraBytes = 1
+            case 0x00...0x1F:
+                // Short JSON escapes use two bytes; other controls use \u00XX.
+                extraBytes = 5
+            case 0x22, 0x2F, 0x5C:
+                // Quote, slash (conservative for encoder configurations), and backslash.
+                extraBytes = 1
+            case 0x26, 0x27, 0x3C, 0x3D, 0x3E:
+                // Allow for Foundation implementations using HTML-safe escapes.
+                extraBytes = 5
+            case 0x2028, 0x2029:
+                extraBytes = 3
+            default:
+                extraBytes = 0
+            }
+            let (next, overflow) = encodedBytes.addingReportingOverflow(extraBytes)
+            guard !overflow else { throw PrivateRuntimeMetadata.Failure.size }
+            encodedBytes = next
+        }
+        // Quotes plus a small per-value allowance cover encoder representation
+        // details not tied to string contents. Record-level metadata has its own
+        // larger allowance below.
+        let (quotedBytes, quotationOverflow) = encodedBytes.addingReportingOverflow(18)
+        guard !quotationOverflow else { throw PrivateRuntimeMetadata.Failure.size }
+        try add(quotedBytes)
+    }
+
+    mutating func addMetadata(records: Int, allowancePerRecord: Int) throws {
+        let (allowance, multiplicationOverflow) = records.multipliedReportingOverflow(by: allowancePerRecord)
+        guard !multiplicationOverflow else { throw PrivateRuntimeMetadata.Failure.size }
+        try add(allowance)
+    }
+
+    mutating func add(_ amount: Int) throws {
+        let (next, overflow) = bytes.addingReportingOverflow(amount)
+        guard !overflow, next < AgentTaskLedgerStore.maximumFileBytes else {
+            throw PrivateRuntimeMetadata.Failure.size
+        }
+        bytes = next
+    }
+}
+
+private extension AgentTaskLedgerSnapshot {
+    func estimatedEncodedSize() throws -> Int {
+        var estimate = LedgerEncodingSizeEstimate()
+
+        func addReferences(_ references: [AgentTaskInputReference]?) throws {
+            guard let references else { return }
+            try estimate.addMetadata(records: references.count, allowancePerRecord: 512)
+            for reference in references { try estimate.addString(reference.value) }
+        }
+
+        func addCorrections(_ corrections: [TaskInstructionCorrection]?) throws {
+            guard let corrections else { return }
+            try estimate.addMetadata(records: corrections.count, allowancePerRecord: 2_048)
+            for correction in corrections {
+                try estimate.addString(correction.request)
+                try addReferences(correction.exactInputReferences)
+                try estimate.addString(correction.roleAmendment?.occurrenceID)
+                try estimate.addString(correction.roleAmendment?.value)
+                if correction.roleAmendment != nil { try estimate.addMetadata(records: 1, allowancePerRecord: 512) }
+            }
+        }
+
+        try estimate.addMetadata(records: queue.count, allowancePerRecord: 512)
+        for task in queue {
+            try estimate.addString(task.request)
+            try addReferences(task.exactInputReferences)
+        }
+
+        try estimate.addMetadata(records: history.count, allowancePerRecord: 2_048)
+        for entry in history {
+            try estimate.addString(entry.request)
+            try estimate.addString(entry.responseTitle)
+            try estimate.addString(entry.response)
+            try addReferences(entry.exactInputReferences)
+            try addCorrections(entry.corrections)
+        }
+
+        if let activeTask {
+            try estimate.addMetadata(records: 1, allowancePerRecord: 1_024)
+            try estimate.addString(activeTask.request)
+            try addReferences(activeTask.exactInputReferences)
+            try addCorrections(activeTask.corrections)
+        }
+        return estimate.bytes
+    }
+}
+
 enum AgentTaskQueueOrdering {
     static func moving(
         _ tasks: [QueuedAgentTask],
@@ -268,18 +374,32 @@ struct AgentTaskLedgerStore: Sendable {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         return encoder
     }()
+    private let encodeSnapshot: (@Sendable (AgentTaskLedgerSnapshot) throws -> Data)?
+
+    static let defaultReplaceAndFinalize: @Sendable (Data, URL) throws -> Void = { data, url in
+        try PrivateDurableFile.replace(data, at: url)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: AgentTaskLedgerStore.filePermissions],
+            ofItemAtPath: url.path
+        )
+    }
 
     init(
         fileURL: URL? = nil,
-        replaceAndFinalize: @escaping @Sendable (Data, URL) throws -> Void = { data, url in
-            try PrivateDurableFile.replace(data, at: url)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: AgentTaskLedgerStore.filePermissions],
-                ofItemAtPath: url.path
-            )
-        }
+        replaceAndFinalize: @escaping @Sendable (Data, URL) throws -> Void = AgentTaskLedgerStore.defaultReplaceAndFinalize
     ) {
         self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.encodeSnapshot = nil
+        self.replaceAndFinalize = replaceAndFinalize
+    }
+
+    init(
+        fileURL: URL? = nil,
+        encodeSnapshot: @escaping @Sendable (AgentTaskLedgerSnapshot) throws -> Data,
+        replaceAndFinalize: @escaping @Sendable (Data, URL) throws -> Void = AgentTaskLedgerStore.defaultReplaceAndFinalize
+    ) {
+        self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.encodeSnapshot = encodeSnapshot
         self.replaceAndFinalize = replaceAndFinalize
     }
 
@@ -330,6 +450,13 @@ struct AgentTaskLedgerStore: Sendable {
         let telemetry = BackendTelemetry.current
         try telemetry.measure(.persistenceWrite, items: queue.count + history.count) { span in
             try operationQueue.sync {
+                let snapshot = AgentTaskLedgerSnapshot(queue: queue, history: history, activeTask: activeTask)
+                _ = try snapshot.estimatedEncodedSize()
+                for entry in history {
+                    if let metrics = entry.requestMetrics {
+                        try BackendTelemetry.DiagnosticSchema.validateRequestMetrics(metrics)
+                    }
+                }
                 let fileManager = FileManager.default
                 let directory = fileURL.deletingLastPathComponent()
                 try fileManager.createDirectory(
@@ -343,12 +470,12 @@ struct AgentTaskLedgerStore: Sendable {
                 )
 
                 let data = try telemetry.measure(.jsonEncoding) { encoding in
-                    for entry in history {
-                        if let metrics = entry.requestMetrics {
-                            try BackendTelemetry.DiagnosticSchema.validateRequestMetrics(metrics)
-                        }
+                    let data: Data
+                    if let encodeSnapshot {
+                        data = try encodeSnapshot(snapshot)
+                    } else {
+                        data = try encoder.encode(snapshot)
                     }
-                    let data = try encoder.encode(AgentTaskLedgerSnapshot(queue: queue, history: history, activeTask: activeTask))
                     encoding.record(outputBytes: data.count)
                     return data
                 }

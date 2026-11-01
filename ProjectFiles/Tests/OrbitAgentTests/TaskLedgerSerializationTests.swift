@@ -19,6 +19,34 @@ final class TaskLedgerSerializationTests: XCTestCase {
         }
     }
 
+    private final class EncodeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = 0
+        func increment() { lock.lock(); defer { lock.unlock() }; stored += 1 }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    func testOversizedResponseIsRejectedBeforeSnapshotEncoderRuns() throws {
+        let file = try fixtureFile(), calls = EncodeCounter()
+        let store = AgentTaskLedgerStore(fileURL: file, encodeSnapshot: { _ in
+            calls.increment()
+            return Data()
+        }, replaceAndFinalize: { _, _ in throw PersistenceFailure.injected })
+        // A one-byte control scalar expands to six bytes in JSON. The raw
+        // response is below the ceiling, but its conservative escaped size is
+        // above it and must be rejected before the injected encoder is called.
+        let oversized = String(repeating: "\u{0001}", count: AgentTaskLedgerStore.maximumFileBytes / 6 + 1)
+        let history = [AgentTaskHistoryEntry(request: "Save the report", responseTitle: "Complete",
+            response: oversized, outcome: .completed, startedAt: Date(timeIntervalSince1970: 1), wasQueued: false)]
+
+        XCTAssertThrowsError(try store.save(queue: [], history: history)) {
+            XCTAssertEqual($0 as? PrivateRuntimeMetadata.Failure, .size)
+        }
+        XCTAssertEqual(calls.value, 0, "The preflight estimate must reject before JSONEncoder is invoked")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+                       "An oversized snapshot should be rejected before creating the ledger")
+    }
+
     func testOverlappingSavesCommitInAdmissionOrderThroughReplacementAndPermissions() throws {
         for stage in Stage.allCases {
             let file = try fixtureFile()
