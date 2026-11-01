@@ -24,7 +24,8 @@ enum FileFormatVerifier {
     /// The attestation is deliberately narrower than semantic correctness or a
     /// full standards validator. Unsupported and over-budget inputs have no proof.
     static func attestation(fileDescriptor fd: Int32, size: Int64, filename: String,
-                            clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> [String: Any]? {
+                            clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                            onZIPDirectoryParsed: (() -> Void)? = nil) throws -> [String: Any]? {
         guard let format = expectedFormat(for: filename), size > 0, size <= 64 * 1024 * 1024 else { return nil }
         let budget = ArtifactInspectionBudget(clock: clock)
         do {
@@ -35,10 +36,12 @@ enum FileFormatVerifier {
                 guard try verifyPDF(fd, size: size), let pages = try readablePDF(fd, size: size, budget: budget) else { return nil }
                 count = pages
             case "docx":
-                guard let parts = try verifyOOXML(fd, size: size, kind: .docx, budget: budget) else { return nil }
+                guard let parts = try verifyOOXML(fd, size: size, kind: .docx, budget: budget,
+                                                   onZIPDirectoryParsed: onZIPDirectoryParsed) else { return nil }
                 count = parts
             case "xlsx":
-                guard let parts = try verifyOOXML(fd, size: size, kind: .xlsx, budget: budget) else { return nil }
+                guard let parts = try verifyOOXML(fd, size: size, kind: .xlsx, budget: budget,
+                                                   onZIPDirectoryParsed: onZIPDirectoryParsed) else { return nil }
                 count = parts
             default: return nil
             }
@@ -129,16 +132,9 @@ enum FileFormatVerifier {
     }
 
     private enum OOXMLKind { case docx, xlsx }
-    private struct ZIPEntry {
-        let name: String
-        let method: UInt16
-        let crc32: UInt32
-        let compressedSize: UInt32
-        let uncompressedSize: UInt32
-        let dataOffset: Int64
-    }
-
-    private static func verifyOOXML(_ fd: Int32, size: Int64, kind: OOXMLKind, budget: ArtifactInspectionBudget) throws -> Int? {
+    private static func verifyOOXML(_ fd: Int32, size: Int64, kind: OOXMLKind,
+                                    budget: ArtifactInspectionBudget,
+                                    onZIPDirectoryParsed: (() -> Void)?) throws -> Int? {
         // ZIP EOCD has a 22-byte fixed header and a maximum 65,535-byte comment.
         guard size >= 22 else { return nil }
         let signature = try read(fd, offset: 0, count: 4)
@@ -165,8 +161,11 @@ enum FileFormatVerifier {
         let directory = try read(fd, offset: directoryStart, count: Int(directorySize))
         guard directory.count == Int(directorySize) else { return nil }
 
+        // Count a parse attempt after the bounded directory has been read. The
+        // callback is a scoped test/diagnostic seam; it carries no file data.
+        onZIPDirectoryParsed?()
         var cursor = 0
-        var requiredEntries: [String: ZIPEntry] = [:]
+        var requiredEntries: [String: ArtifactZIPMember] = [:]
         var names = Set<String>()
         var occupied: [Range<Int64>] = []
         for _ in 0..<Int(totalEntries) {
@@ -217,29 +216,31 @@ enum FileFormatVerifier {
             let dataEnd = dataStart + Int64(compressed)
             guard dataStart >= local, dataEnd >= dataStart, dataEnd <= directoryStart else { return nil }
             occupied.append(local..<dataEnd)
-            let entry = ZIPEntry(name: name, method: method, crc32: crc, compressedSize: compressed,
-                                 uncompressedSize: uncompressed, dataOffset: dataStart)
+            let entry = ArtifactZIPMember(name: name, method: method, crc32: crc,
+                                          compressedSize: compressed, uncompressedSize: uncompressed,
+                                          dataOffset: dataStart)
             requiredEntries[name] = entry
             cursor += totalLength
         }
         guard cursor == directory.count else { return nil }
         let ordered = occupied.sorted { $0.lowerBound < $1.lowerBound }
         for index in ordered.indices.dropFirst() where ordered[index - 1].upperBound > ordered[index].lowerBound { return nil }
+        guard let directoryIndex = ArtifactZIPDirectoryIndex(validatedMembersByName: requiredEntries, names: names) else { return nil }
         var remaining = maximumInflatedBytes
         var cache: [String: Data] = [:]
-        let package = ArtifactPackage(names: names, budget: budget) { name in
-            if let bytes = cache[name] { return bytes }
-            guard let entry = requiredEntries[name], Int(entry.uncompressedSize) <= remaining,
+        let package = ArtifactPackage(directory: directoryIndex, budget: budget) { entry in
+            if let bytes = cache[entry.name] { return bytes }
+            guard Int(entry.uncompressedSize) <= remaining,
                   let bytes = try inflate(entry, fd: fd, maximumOutput: remaining) else { return nil }
             try budget.check()
             remaining -= bytes.count
-            cache[name] = bytes
+            cache[entry.name] = bytes
             return bytes
         }
         return try package.validate(kind: kind == .docx ? "docx" : "xlsx")
     }
 
-    private static func inflate(_ entry: ZIPEntry, fd: Int32,
+    private static func inflate(_ entry: ArtifactZIPMember, fd: Int32,
                                 maximumOutput: Int = maximumRequiredPartBytes) throws -> Data? {
         try TaskOwnership.check()
         let compressedSize = Int(entry.compressedSize), outputSize = Int(entry.uncompressedSize)

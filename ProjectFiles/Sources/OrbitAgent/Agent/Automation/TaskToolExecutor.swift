@@ -285,6 +285,9 @@ final class TaskToolExecutor {
         let operation = try BoundFileOperation(url, createParents: createParents, downloadStatus: fileDownloadStatus)
         let (finalSize, identity, textSnapshot) = try operation.replaceCapturingText(with: data,
             append: mode == "append", mustBeAbsent: action["precondition"] as? String == "absent")
+        // Preserve the descriptor-bound staged attestation returned by the
+        // replacement. Reopening the pathname for a second format check would
+        // lose the identity/version binding established during acceptance.
         let formatName = (identity["file_format"] as? [String: Any])?["format"] as? String
         let formatLabel = formatName.map { "; \($0.uppercased()) structure checked" } ?? ""
 

@@ -68,13 +68,16 @@ final class BoundFileOperation {
     private let parentIdentity: Identity
     private let hook: Hook
     private let downloadStatus: FileInputAvailability.DownloadStatusReader
+    private let onZIPDirectoryParsed: () -> Void
 
     init(_ input: URL, createParents: Bool = false,
          downloadStatus: @escaping FileInputAvailability.DownloadStatusReader = FileInputAvailability.downloadStatus,
+         onZIPDirectoryParsed: @escaping () -> Void = {},
          hook: @escaping Hook = { _ in }) throws {
         self.input = input
         self.hook = hook
         self.downloadStatus = downloadStatus
+        self.onZIPDirectoryParsed = onZIPDirectoryParsed
         name = input.lastPathComponent
         guard !name.isEmpty, name != ".", name != ".." else { throw TaskToolError.invalidAction("A file name is required") }
         // Resolve directory aliases once (including macOS /tmp and /var).
@@ -210,7 +213,8 @@ final class BoundFileOperation {
             data.append(part)
         }
         try FileInputAvailability.requireLocal(flags: Self.identity(fd).info.st_flags)
-        let format = try FileFormatVerifier.attestation(fileDescriptor: fd, size: expected.info.st_size, filename: name)
+        let format = try FileFormatVerifier.attestation(fileDescriptor: fd, size: expected.info.st_size,
+            filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed)
         let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format != nil
         try hook(.inspected)
         try checkParent()
@@ -294,7 +298,8 @@ final class BoundFileOperation {
             try FileInputAvailability.requireLocal(flags: Self.identity(fd).info.st_flags)
         }
         let format = needsReadableFile && !isDirectory
-            ? try FileFormatVerifier.attestation(fileDescriptor: fd, size: identity.info.st_size, filename: name) : nil
+            ? try FileFormatVerifier.attestation(fileDescriptor: fd, size: identity.info.st_size,
+                filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed) : nil
         let formatValid = FileFormatVerifier.expectedFormat(for: name) == nil || format != nil
         try hook(.inspected)
         try checkParent()
@@ -433,7 +438,8 @@ final class BoundFileOperation {
         guard fsync(staged) == 0 else { throw Self.systemError("flush staged file") }
         let beforeFormat = try Self.identity(staged)
         let stagedSize = beforeFormat.info.st_size
-        let stagedFormat = try FileFormatVerifier.attestation(fileDescriptor: staged, size: stagedSize, filename: name)
+        let stagedFormat = try FileFormatVerifier.attestation(fileDescriptor: staged, size: stagedSize,
+            filename: name, onZIPDirectoryParsed: onZIPDirectoryParsed)
         if FileFormatVerifier.expectedFormat(for: name) != nil, stagedFormat == nil {
             let format = FileFormatVerifier.expectedFormat(for: name)!.uppercased()
             throw TaskToolError.invalidAction("The staged \(format) structure could not be verified within supported format and inspection limits")

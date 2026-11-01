@@ -35,13 +35,17 @@ signature attestation cannot become a structural proof.
   parts, parsed content types, a unique internal office-document relationship,
   the Word document namespace, and exactly one body. All declared internal
   package relationships must resolve to existing members; relationship
-  references in the main document must exist. Facts include `word_body`.
+  references in the main document must exist. One validated index of member
+  names and data offsets is shared across these package-part checks. Facts
+  include `word_body`.
 - **XLSX:** In addition to the package stages, match every declared workbook
   sheet to a distinct, internal relationship and correctly typed sheet part.
   Validate sheet IDs/names, XML namespaces, sheet data for worksheets, and
   referenced relationships. Nonconventional worksheet filenames are supported;
   a random worksheet cannot substitute for a missing declared one. Chartsheets
-  are supported. Facts include `workbook_sheets`; the count is declared sheets.
+  are supported. The same per-inspection index supplies workbook, relationship,
+  content-type, and sheet lookups. Facts include `workbook_sheets`; the count is
+  declared sheets.
 
 XML parsing disables external entity resolution and rejects DTD/entity
 declarations, malformed documents, duplicate relationship IDs, duplicate parts,

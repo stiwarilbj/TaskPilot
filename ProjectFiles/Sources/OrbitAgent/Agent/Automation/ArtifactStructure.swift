@@ -27,6 +27,33 @@ final class ArtifactInspectionBudget {
     }
 }
 
+/// One validated ZIP central-directory snapshot. Every OOXML part check shares
+/// this index; offsets are accepted only after their corresponding local
+/// headers and data ranges have been checked against the same file descriptor.
+struct ArtifactZIPMember {
+    let name: String
+    let method: UInt16
+    let crc32: UInt32
+    let compressedSize: UInt32
+    let uncompressedSize: UInt32
+    let dataOffset: Int64
+}
+
+struct ArtifactZIPDirectoryIndex {
+    private let membersByName: [String: ArtifactZIPMember]
+    let names: Set<String>
+
+    init?(validatedMembersByName members: [String: ArtifactZIPMember], names: Set<String>) {
+        guard members.count == names.count,
+              members.allSatisfy({ key, member in key == member.name && names.contains(key) }) else { return nil }
+        membersByName = members
+        self.names = names
+    }
+
+    func member(named name: String) -> ArtifactZIPMember? { membersByName[name] }
+    func contains(_ name: String) -> Bool { membersByName[name] != nil }
+}
+
 /// A deliberately bounded OOXML subset. XML is parsed, not searched for marker
 /// text. No entities, network access, extraction, or external resource loading.
 final class ArtifactPackage {
@@ -36,13 +63,14 @@ final class ArtifactPackage {
     static let strictOfficeNS = "http://purl.oclc.org/ooxml/officeDocument/relationships"
     static let wordNS = ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"]
     static let sheetNS = ["http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main"]
-    let names: Set<String>
+    let directory: ArtifactZIPDirectoryIndex
     let budget: ArtifactInspectionBudget
-    let load: (String) throws -> Data?
+    let load: (ArtifactZIPMember) throws -> Data?
     private var parsed: [String: ArtifactXML] = [:]
     private var parsedNodes = 0
-    init(names: Set<String>, budget: ArtifactInspectionBudget, load: @escaping (String) throws -> Data?) {
-        self.names = names; self.budget = budget; self.load = load
+    init(directory: ArtifactZIPDirectoryIndex, budget: ArtifactInspectionBudget,
+         load: @escaping (ArtifactZIPMember) throws -> Data?) {
+        self.directory = directory; self.budget = budget; self.load = load
     }
     static func safeMember(_ name: String) -> Bool {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
@@ -55,7 +83,8 @@ final class ArtifactPackage {
     private func xml(_ name: String) throws -> ArtifactXML? {
         try budget.check()
         if let cached = parsed[name] { return cached }
-        guard let data = try load(name), let tree = try ArtifactXML.parse(data, budget: budget) else { return nil }
+        guard let member = directory.member(named: name), let data = try load(member),
+              let tree = try ArtifactXML.parse(data, budget: budget) else { return nil }
         guard parsedNodes + tree.nodes.count <= 50_000 else { return nil }
         parsedNodes += tree.nodes.count
         parsed[name] = tree
@@ -80,7 +109,7 @@ final class ArtifactPackage {
                 result[id] = Relationship(type: type, target: nil)
             } else {
                 guard mode == "Internal", let resolved = Self.resolve(target, from: source),
-                      names.contains(resolved), !resolved.hasSuffix("/") else { return nil }
+                      directory.contains(resolved), !resolved.hasSuffix("/") else { return nil }
                 result[id] = Relationship(type: type, target: resolved)
             }
         }
@@ -113,7 +142,7 @@ final class ArtifactPackage {
             guard node.namespace == Self.typesNS, let mime = node.attributes["ContentType"], !mime.isEmpty else { return nil }
             if node.name == "Override" {
                 guard let name = node.attributes["PartName"], name.hasPrefix("/"),
-                      let resolved = Self.resolve(name, from: ""), names.contains(resolved), overrides[resolved] == nil else { return nil }
+                      let resolved = Self.resolve(name, from: ""), directory.contains(resolved), overrides[resolved] == nil else { return nil }
                 overrides[resolved] = mime
             } else if node.name == "Default" {
                 guard let ext = node.attributes["Extension"], !ext.isEmpty, defaults[ext.lowercased()] == nil else { return nil }
@@ -131,14 +160,14 @@ final class ArtifactPackage {
 
         // Every declared internal package relationship must resolve, including
         // optional document parts. At most 256 relationship files are inspected.
-        let relNames = names.filter { $0.hasSuffix(".rels") }.sorted()
+        let relNames = directory.names.filter { $0.hasSuffix(".rels") }.sorted()
         guard relNames.count <= 256 else { return nil }
         var bySource: [String: [String: Relationship]] = [:]
         for relName in relNames where relName != "_rels/.rels" {
             let pieces = relName.split(separator: "/").map(String.init)
             guard pieces.count >= 2, pieces[pieces.count - 2] == "_rels" else { return nil }
             let source = (Array(pieces.dropLast(2)) + [String(pieces.last!.dropLast(5))]).joined(separator: "/")
-            guard names.contains(source), let rels = try relationships(relName, source: source) else { return nil }
+            guard directory.contains(source), let rels = try relationships(relName, source: source) else { return nil }
             bySource[source] = rels
         }
         func referencesResolve(_ tree: ArtifactXML, _ rels: [String: Relationship]) -> Bool {

@@ -61,6 +61,38 @@ final class FileFormatVerificationTests: XCTestCase {
         XCTAssertEqual((item?["file_format"] as? [String: Any])?["format"] as? String, "xlsx")
     }
 
+    func testOOXMLChecksShareOneValidatedDirectoryIndexPerFileInspection() throws {
+        let valid = zip(workbookEntries())
+        var validParseCount = 0
+        let proof = try inspect(valid, named: "indexed.xlsx", onZIPDirectoryParsed: {
+            validParseCount += 1
+        })
+        XCTAssertEqual(proof?["format"] as? String, "xlsx")
+        XCTAssertEqual(validParseCount, 1)
+
+        var malformedEntries = workbookEntries()
+        malformedEntries[3].1 = malformedEntries[3].1.replacingOccurrences(
+            of: "worksheets/custom.xml", with: "worksheets/missing.xml")
+        var malformedParseCount = 0
+        let malformedProof = try inspect(zip(malformedEntries), named: "malformed.xlsx",
+            onZIPDirectoryParsed: { malformedParseCount += 1 })
+        XCTAssertNil(malformedProof)
+        XCTAssertEqual(malformedParseCount, 1,
+                       "A valid ZIP directory with malformed document relationships is indexed once")
+
+        let path = try fixture().appendingPathComponent("batch.xlsx")
+        try valid.write(to: path)
+        var batchParseCount = 0
+        let operation = try BoundFileOperation(path, onZIPDirectoryParsed: { batchParseCount += 1 })
+        let checks = try operation.inspectBatch([
+            .init(kind: "file_exists", expected: nil),
+            .init(kind: "file_contents", expected: valid)
+        ])
+        XCTAssertEqual(checks.map(\.matches), [true, true])
+        XCTAssertEqual(batchParseCount, 1,
+                       "Grouped file checks share one descriptor snapshot and its package index")
+    }
+
     func testArbitraryZipRenamedXLSXDoesNotPassFileCheck() async throws {
         let root = try fixture(), file = root.appendingPathComponent("fake.xlsx")
         let bytes = zip([("readme.txt", "not a workbook", 0)])
@@ -115,12 +147,15 @@ final class FileFormatVerificationTests: XCTestCase {
         ]
     }
 
-    private func inspect(_ data: Data, named: String, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> [String: Any]? {
+    private func inspect(_ data: Data, named: String,
+                         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                         onZIPDirectoryParsed: @escaping () -> Void = {}) throws -> [String: Any]? {
         let path = try fixture().appendingPathComponent(named)
         try data.write(to: path)
         let handle = try FileHandle(forReadingFrom: path)
         defer { try? handle.close() }
-        return try FileFormatVerifier.attestation(fileDescriptor: handle.fileDescriptor, size: Int64(data.count), filename: named, clock: clock)
+        return try FileFormatVerifier.attestation(fileDescriptor: handle.fileDescriptor, size: Int64(data.count),
+            filename: named, clock: clock, onZIPDirectoryParsed: onZIPDirectoryParsed)
     }
 
     func testMarkerOnlyPDFAndUnreadablePageTreeCannotProveStructure() throws {
