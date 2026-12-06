@@ -105,6 +105,7 @@ final class ActionRecoveryJournal: @unchecked Sendable {
         }
     }
     enum Boundary { case prepared, dispatched, terminal }
+    enum OwnershipError: Error { case alreadyOpen }
 
     static let maximumRecords = 4096
     static let maximumTasks = 256
@@ -149,7 +150,10 @@ final class ActionRecoveryJournal: @unchecked Sendable {
         guard fd >= 0 else { throw Self.unavailable }
         do {
             try PrivateDurableFile.validate(fd)
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Self.unavailable }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                if errno == EWOULDBLOCK { throw OwnershipError.alreadyOpen }
+                throw Self.unavailable
+            }
             for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
                 where name.hasPrefix(".recovery-") && name.hasSuffix(".tmp") &&
                       UUID(uuidString: String(name.dropFirst(10).dropLast(4))) != nil {
@@ -229,8 +233,11 @@ final class ActionRecoveryJournal: @unchecked Sendable {
                 self.walFrameCount = loaded.frames
             }
             self.key = key; self.snapshot = loaded.snapshot; self.fileLock = fd
+        } catch OwnershipError.alreadyOpen {
+            Darwin.close(fd)
+            throw OwnershipError.alreadyOpen
         } catch {
-            flock(fd, LOCK_UN); Darwin.close(fd)
+            Darwin.close(fd)
             throw Self.unavailable
         }
     }

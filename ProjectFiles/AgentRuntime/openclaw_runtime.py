@@ -3790,7 +3790,7 @@ def _cached_decision_fragments(prompt_version: int, contract_fingerprint: str, p
     reference = "Other actions: " + ";".join(spec["reference"] for kind, spec in CONTRACT["actions"].items() if kind not in types) + ".\n"
     if "applications" in features or "elements" in features:
         reference += " Keys:" + ACTION_REFERENCE.split(" Keys:", 1)[1]
-    examples_text = ("Illustrations: examples are advisory. Do not copy example inputs; replace IDs/PID.\n"
+    examples_text = ("The examples are advisory. Do not copy example inputs; use current IDs.\n"
                      + "\n".join(json_data(example) for example in illustrated) + "\n" + " ".join(bounds) + "\n" + reference)
     if phase == "recovery":
         condition = {"code": recovery_code or "__generic_recovery__"}
@@ -3969,8 +3969,8 @@ class ResponseRepairBudget:
 
 def checklist_instruction(ledger: TaskEvidenceLedger) -> str:
     contract = (
-        "\nCHECKLIST: enumerate every requirement as source,description,check[,depends_on,supersedes]; quote exact clauses. "
-        "Actions list outcome requirement_ids; scope is prerequisite/outcome. "
+        '\nCHECKLIST: Return array "requirements": [{source,description,check[,depends_on,supersedes]}]. '
+        "Quote exact clauses. Actions list outcome requirement_ids; scope is prerequisite/outcome. "
         "Checks: visual/answer(expected); file_read/file_exists/directory_exists/path_absent(path); "
         "file_contents(path,content[,encoding]); file_written(path,content,mode); stdout_equals(text); "
         "command_executed(argv|command[,working_directory]); command_operation(operation)."

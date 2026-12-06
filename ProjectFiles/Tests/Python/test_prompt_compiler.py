@@ -159,13 +159,11 @@ class PromptCompilerTests(unittest.TestCase):
                 runtime.desktop_instruction('Click Save', observation, failure),
                 runtime.verification_instruction('Click Save', {'status': 'done'}, observation, []),
             ]
-        # Digests captured from the original uncached prompt builders. These
-        # assert the complete UTF-8 prompt bytes, not just selected fragments.
-        # The verifier fixture advances only its checklist version to 12 for
-        # typed artifact acceptance; cached and uncached instructions match.
+        # Keep the complete prompt bytes pinned across cache changes. Planning
+        # and recovery include the answer shape added in prompt compiler 13.
         self.assertEqual([hashlib.sha256(prompt.encode('utf-8')).hexdigest() for prompt in prompts], [
-            'e0dfcacfddd6db04c3679da4dc5858637405751946dfff571fbcc639e92e60dd',
-            'fad15b5b8562cdb618b823323aa0d035da7d69d75ce82372b46ca157b70853cd',
+            'd091fb7b19a9f56132c06e0395eb69e558a5d8586448fbeb107e418a0402d911',
+            '374e238383a0d481d5da3a2751611d64850d4df8e4e7f8a30f1599c8e15178ae',
             'b4d4c78a39f596a6783020d04c1a8ba74cc837e3ffc18f6ed9b9333034805cee',
         ])
 

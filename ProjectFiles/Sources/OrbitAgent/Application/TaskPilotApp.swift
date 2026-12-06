@@ -18,7 +18,21 @@ enum ControllerWindowLayout {
 
 struct TaskPilotApp: App {
     @NSApplicationDelegateAdaptor(TaskPilotAppDelegate.self) private var appDelegate
-    @StateObject private var model = TaskPilotCoordinator()
+    @StateObject private var model: TaskPilotCoordinator
+
+    init() {
+        // Take ownership before starting the coordinator or its gateway monitor.
+        let journal = Result { try ActionRecoveryJournal() }
+        if case .failure(ActionRecoveryJournal.OwnershipError.alreadyOpen) = journal {
+            if let bundleID = Bundle.main.bundleIdentifier,
+               let activeCopy = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                   .first(where: { $0.processIdentifier != getpid() && $0.activationPolicy != .prohibited && !$0.isTerminated }) {
+                activeCopy.activate(options: [.activateAllWindows])
+            }
+            exit(EXIT_SUCCESS)
+        }
+        _model = StateObject(wrappedValue: TaskPilotCoordinator(journal: journal))
+    }
 
     var body: some Scene {
         Window(TaskPilotIdentity.displayName, id: "controller") {

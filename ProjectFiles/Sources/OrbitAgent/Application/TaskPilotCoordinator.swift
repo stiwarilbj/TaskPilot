@@ -337,10 +337,10 @@ final class TaskPilotCoordinator: ObservableObject {
 
     // MARK: - Lifecycle
 
-    init() {
+    init(journal: Result<ActionRecoveryJournal, Error>) {
         do {
+            let journal = try journal.get()
             taskLedgerStore.cleanupAbandonedTemporaryResources()
-            let journal = try ActionRecoveryJournal()
             recoveryJournal = journal
             var ledger = try taskLedgerStore.load()
             let interruptedID = ledger.activeTask?.id

@@ -127,7 +127,9 @@ final class ActionRecoveryJournalTests: XCTestCase {
             let root = try root()
             do {
                 let journal = try ActionRecoveryJournal(directory: root)
-                XCTAssertThrowsError(try ActionRecoveryJournal(directory: root))
+                XCTAssertThrowsError(try ActionRecoveryJournal(directory: root)) { error in
+                    XCTAssertEqual(error as? ActionRecoveryJournal.OwnershipError, .alreadyOpen)
+                }
                 try journal.register(authorization())
                 let store = ActionReceiptStore(generation: "fixture", journal: journal, recoveryTask: Self.taskID)
                 _ = try token(store)
@@ -140,7 +142,9 @@ final class ActionRecoveryJournalTests: XCTestCase {
                 data[data.count / 2] ^= 1
                 try data.write(to: root.appendingPathComponent("receipts.json"))
             }
-            XCTAssertThrowsError(try ActionRecoveryJournal(directory: root))
+            XCTAssertThrowsError(try ActionRecoveryJournal(directory: root)) { error in
+                XCTAssertNil(error as? ActionRecoveryJournal.OwnershipError)
+            }
         }
     }
 
