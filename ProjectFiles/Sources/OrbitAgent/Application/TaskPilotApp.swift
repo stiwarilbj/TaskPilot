@@ -12,7 +12,7 @@ enum ControllerWindowLayout {
     static let minimumWidth: CGFloat = 520
     static let minimumHeight: CGFloat = 575
     static let defaultWidth: CGFloat = 720
-    static let defaultHeight: CGFloat = 720
+    static let defaultHeight: CGFloat = 580
     static let supportsHorizontalAndVerticalResizing = true
 }
 
