@@ -356,6 +356,7 @@ struct TaskRequestComposer: NSViewRepresentable {
     var editorSessionID: UUID? = nil
     let onFocusChanged: (Bool) -> Void
     let accessibilityLabel: String
+    var placeholder: String? = nil
     var isReadOnly = false
     var canChangeRole = false
     var hasExistingCorrection = false
@@ -397,6 +398,7 @@ struct TaskRequestComposer: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.render(draft, in: textView)
+        context.coordinator.updatePlaceholder(in: textView)
         return scrollView
     }
 
@@ -414,6 +416,7 @@ struct TaskRequestComposer: NSViewRepresentable {
         textView.isEditable = !isReadOnly
         context.coordinator.applyFont(fontSize, to: textView)
         context.coordinator.update(draft, in: textView)
+        context.coordinator.updatePlaceholder(in: textView)
         context.coordinator.refreshActivePopover(using: draft, in: textView)
         context.coordinator.updateFocusRequest(focusRequested, managesFocus: managesFocus, in: textView)
     }
@@ -427,6 +430,7 @@ struct TaskRequestComposer: NSViewRepresentable {
         var parent: TaskRequestComposer
         weak var textView: TaskComposerTextView?
         var lastRenderedDraft: TaskComposerDraft?
+        private var placeholderView: TaskComposerPlaceholderView?
         private var popover: NSPopover?
         private var popoverHost: NSHostingController<TaskComposerReferencePopover>?
         private var activePopoverReferenceID: UUID?
@@ -448,6 +452,22 @@ struct TaskRequestComposer: NSViewRepresentable {
         init(parent: TaskRequestComposer) {
             self.parent = parent
             lastEditorSessionID = parent.editorSessionID
+        }
+
+        func updatePlaceholder(in textView: TaskComposerTextView) {
+            let text = parent.draft.segments.isEmpty ? parent.placeholder : nil
+            if text != nil && placeholderView == nil {
+                let view = TaskComposerPlaceholderView(frame: textView.bounds)
+                view.autoresizingMask = [.width, .height]
+                textView.addSubview(view)
+                placeholderView = view
+            }
+            if let placeholderView {
+                placeholderView.text = text
+                placeholderView.isHidden = text == nil
+                placeholderView.needsDisplay = text != nil
+                textView.setAccessibilityPlaceholderValue(text)
+            }
         }
 
         func applyFont(_ size: CGFloat, to view: NSTextView) {
@@ -1119,6 +1139,28 @@ final class TaskComposerChipCell: NSTextAttachmentCell {
         labelText.draw(in: titleRect, withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
                                                     .foregroundColor: NSColor.labelColor,
                                                     .paragraphStyle: style])
+    }
+}
+
+private final class TaskComposerPlaceholderView: NSView {
+    var text: String?
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let text, let editor = superview as? NSTextView,
+              let textContainer = editor.textContainer,
+              let font = editor.typingAttributes[.font] as? NSFont else { return }
+        let origin = editor.textContainerOrigin
+        let padding = textContainer.lineFragmentPadding
+        let lineBounds = NSRect(x: origin.x + padding, y: origin.y,
+            width: textContainer.containerSize.width - 2 * padding, height: bounds.height - origin.y)
+        guard !lineBounds.isEmpty else { return }
+        NSAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: NSColor.tertiaryLabelColor
+        ]).draw(with: lineBounds, options: [.usesLineFragmentOrigin, .usesFontLeading])
     }
 }
 

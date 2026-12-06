@@ -312,26 +312,17 @@ struct TaskPilotMainView: View {
             Text("What should the agent do?")
                 .font(.headline)
 
-            ZStack(alignment: .topLeading) {
-                if model.taskDraft.isEmpty {
-                    Text("Example: Open Safari on the agent screen, compare three flight options, and leave the best one open")
-                        .font(.system(size: TaskPilotAppearancePreferences.clampedInputFontSize(inputFontSize)))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .allowsHitTesting(false)
-                }
-                TaskRequestComposer(
-                    draft: $model.taskDraft,
-                    fontSize: TaskPilotAppearancePreferences.clampedInputFontSize(inputFontSize),
-                    focusRequested: promptFocused,
-                    editorSessionID: model.taskDraftEditorSessionID,
-                    onFocusChanged: { promptFocused = $0 },
-                    accessibilityLabel: "What should the agent do?"
-                )
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-            }
+            TaskRequestComposer(
+                draft: $model.taskDraft,
+                fontSize: TaskPilotAppearancePreferences.clampedInputFontSize(inputFontSize),
+                focusRequested: promptFocused,
+                editorSessionID: model.taskDraftEditorSessionID,
+                onFocusChanged: { promptFocused = $0 },
+                accessibilityLabel: "What should the agent do?",
+                placeholder: "Example: Open Safari on the agent screen, compare three flight options, and leave the best one open"
+            )
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
             .frame(height: 116)
             .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 13))
             .overlay {
