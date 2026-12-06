@@ -305,6 +305,9 @@ final class OpenClawService {
             try descriptor.checkPrivateDirectories()
             if clientFile == nil { clientFile = try ManagedGatewayHost.registerClient() }
             if host?.isRunning != true {
+                // Let the host authenticate the first healthy result against the
+                // current network path, including after provisioning a new root.
+                requestNetworkRefresh(for: currentNetworkEpoch)
                 let process = SubprocessSupervisor()
                 process.executableURL = Bundle.main.executableURL
                 process.arguments = ["--managed-openclaw-host", ManagedOpenClawDescriptor.url.path, runtime.path]

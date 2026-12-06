@@ -64,13 +64,14 @@ final class TaskPilotCoordinator: ObservableObject {
         set { replaceTaskDraftForNewEditorSession(TaskComposerDraft(plainText: newValue)) }
     }
     @Published private(set) var runState: RunState = .idle
-    @Published private(set) var status = "Checking your agent screen…"
+    @Published private(set) var status = "Checking TaskPilot setup…"
     @Published private(set) var agentDisplay: DisplayDescriptor?
     @Published private(set) var backgroundAgentDisplay: DisplayDescriptor?
     @Published private(set) var hasAccessibilityPermission = false
     @Published private(set) var hasScreenRecordingPermission = false
     @Published private(set) var captureAuthorization: ScreenCaptureAuthorization = .denied
     @Published private(set) var runtimeInstalled = false
+    @Published private(set) var hasCheckedOpenClaw = false
     @Published private(set) var openClawInstalled = false
     @Published private(set) var openClawConfigured = false
     @Published private(set) var openClawVersion = ""
@@ -208,11 +209,14 @@ final class TaskPilotCoordinator: ObservableObject {
 
     // MARK: - Derived readiness
 
-    var isReady: Bool {
-        agentDisplay != nil && hasAccessibilityPermission &&
-        captureAuthorization == .authorized && runtimeInstalled && openClawConfigured &&
-        !isCheckingGeminiModels && !isAutomatingOpenClawSetup
+    private enum ReadinessBlocker: Equatable {
+        case setup(String)
+        case backgroundScreen
     }
+
+    var isReady: Bool { readinessBlocker == nil }
+
+    var needsBackgroundScreenChoice: Bool { readinessBlocker == .backgroundScreen }
 
     var canViewAgentScreen: Bool {
         captureAuthorization == .authorized
@@ -420,13 +424,6 @@ final class TaskPilotCoordinator: ObservableObject {
             screenRecordingPermission = false
         }
         let bundledRuntimeInstalled = bundledRuntime.isInstalled
-        let openClawProbe: OpenClawProbe?
-        if !isCheckingGeminiModels && Date().timeIntervalSince(lastOpenClawProbeAt) >= 5 {
-            lastOpenClawProbeAt = Date()
-            openClawProbe = await openClawService.probe()
-        } else {
-            openClawProbe = nil
-        }
         let installedBetterDisplay = betterDisplay.isInstalled
         let detectedBackgroundDisplay = displayService.agentDisplay()
         let detectedAgentDisplay = runsOnMainDisplay
@@ -445,25 +442,6 @@ final class TaskPilotCoordinator: ObservableObject {
         if runtimeInstalled != bundledRuntimeInstalled {
             runtimeInstalled = bundledRuntimeInstalled
         }
-        if let openClawProbe {
-            openClawExecutableURL = openClawProbe.executableURL
-            openClawInstalled = openClawProbe.installed
-            openClawConfigured = openClawProbe.configured
-            openClawVersion = openClawProbe.version
-            openClawDetail = openClawProbe.detail
-            if !openClawProbe.configured { geminiAPIKeyVerified = false }
-            if openClawProbe.configured, !savedGeminiAPIKey.isEmpty, !isActive, !isCheckingGeminiModels,
-               geminiAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines) == savedGeminiAPIKey {
-                let activationCheck = openClawService.takeActivationVerification()
-                let cached = await geminiModelVerifier.verify(apiKey: savedGeminiAPIKey,
-                    models: OpenClawService.allGeminiModels, readOnly: !activationCheck)
-                if !isActive, !isCheckingGeminiModels {
-                    geminiModelChecks = cached
-                    geminiAPIKeyVerified = Self.hasUsableGeminiModel(cached)
-                    if geminiAPIKeyVerified { openClawDetail = "Verified through TaskPilot within the last ten minutes" }
-                }
-            }
-        }
         if betterDisplayInstalled != installedBetterDisplay {
             betterDisplayInstalled = installedBetterDisplay
         }
@@ -473,18 +451,30 @@ final class TaskPilotCoordinator: ObservableObject {
         if backgroundAgentDisplay != detectedBackgroundDisplay {
             backgroundAgentDisplay = detectedBackgroundDisplay
         }
+        updateReadinessStatus()
 
-        // Preserve completed and failed task messages until the user starts a
-        // new task. Readiness polling should only own the idle status text.
-        if runState == .idle && Date() >= readinessStatusSuppressedUntil {
-            let refreshedStatus: String
-            if isReady {
-                refreshedStatus = "Ready on \(agentDisplay?.name ?? "agent screen")"
-            } else {
-                refreshedStatus = readinessSummary
-            }
-            if status != refreshedStatus {
-                status = refreshedStatus
+        if !isCheckingGeminiModels && Date().timeIntervalSince(lastOpenClawProbeAt) >= 5 {
+            lastOpenClawProbeAt = Date()
+            let openClawProbe = await openClawService.probe()
+            openClawExecutableURL = openClawProbe.executableURL
+            openClawInstalled = openClawProbe.installed
+            openClawConfigured = openClawProbe.configured
+            openClawVersion = openClawProbe.version
+            openClawDetail = openClawProbe.detail
+            hasCheckedOpenClaw = true
+            if !openClawProbe.configured { geminiAPIKeyVerified = false }
+            updateReadinessStatus()
+            if openClawProbe.configured, !savedGeminiAPIKey.isEmpty, !isActive, !isCheckingGeminiModels,
+               geminiAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines) == savedGeminiAPIKey {
+                let apiKey = savedGeminiAPIKey
+                let activationCheck = openClawService.takeActivationVerification()
+                let cached = await geminiModelVerifier.verify(apiKey: apiKey,
+                    models: OpenClawService.allGeminiModels, readOnly: !activationCheck)
+                if openClawConfigured, apiKey == savedGeminiAPIKey, !isActive, !isCheckingGeminiModels {
+                    geminiModelChecks = cached
+                    geminiAPIKeyVerified = Self.hasUsableGeminiModel(cached)
+                    if geminiAPIKeyVerified { openClawDetail = "Verified through TaskPilot within the last ten minutes" }
+                }
             }
         }
         // Migrate existing users automatically: if every real prerequisite is
@@ -511,29 +501,44 @@ final class TaskPilotCoordinator: ObservableObject {
         hasCompletedSetup = true
         UserDefaults.standard.set(true, forKey: "OrbitAgent.hasCompletedSetup")
         showingSetup = false
-        if isReady {
-            pinStatus("Setup complete — \(TaskPilotIdentity.displayName) will quietly reuse these permissions next time")
-        } else {
-            pinStatus("Settings saved. \(readinessSummary); Run stays locked until setup is ready.", for: 30)
-        }
+        readinessStatusSuppressedUntil = .distantPast
+        updateReadinessStatus()
     }
 
-    private var readinessSummary: String {
-        if !runtimeInstalled { return "The bundled OpenClaw bridge is missing" }
-        if !openClawInstalled { return "Install OpenClaw to finish setup" }
-        if !openClawConfigured { return openClawDetail }
-        if !hasAccessibilityPermission { return "Allow Accessibility control" }
-        if !hasScreenRecordingPermission {
-            if case .unavailable = captureAuthorization {
-                return "Capture access needs repair in Setup"
-            }
-            return "Allow application, window, and display capture"
+    private func updateReadinessStatus() {
+        // Preserve completed and failed task messages until a new task starts.
+        guard runState == .idle, Date() >= readinessStatusSuppressedUntil else { return }
+        let message: String
+        switch readinessBlocker {
+        case let .setup(detail):
+            message = detail
+        case .backgroundScreen:
+            message = "No separate screen is connected. Use your main screen or set up a background screen."
+        case nil:
+            message = "Ready on \(agentDisplay?.name ?? "agent screen")"
         }
-        if case .restartRequired = captureAuthorization {
-            return "Capture is On — click Recheck to reopen \(TaskPilotIdentity.displayName) and finish applying it"
+        if status != message { status = message }
+    }
+
+    private var readinessBlocker: ReadinessBlocker? {
+        if isAutomatingOpenClawSetup { return .setup("Configuring OpenClaw…") }
+        if isCheckingGeminiModels { return .setup("Checking Gemini models…") }
+        if !runtimeInstalled { return .setup("The bundled OpenClaw bridge is missing") }
+        if !hasCheckedOpenClaw { return .setup("Checking TaskPilot’s private OpenClaw gateway…") }
+        if !openClawInstalled { return .setup("Install OpenClaw to finish setup") }
+        if !openClawConfigured { return .setup(openClawDetail) }
+        if !hasAccessibilityPermission { return .setup("Allow Accessibility control") }
+        switch captureAuthorization {
+        case .authorized: break
+        case .denied: return .setup("Allow application, window, and display capture")
+        case .unavailable: return .setup("Capture access needs repair in Setup")
+        case .restartRequired:
+            return .setup("Capture is On — click Recheck to reopen \(TaskPilotIdentity.displayName) and finish applying it")
         }
-        if agentDisplay == nil { return "Create or connect an agent screen" }
-        return "Setup required"
+        if agentDisplay == nil {
+            return runsOnMainDisplay ? .setup("Connect a main display") : .backgroundScreen
+        }
+        return nil
     }
 
     // MARK: - OpenClaw and Gemini setup
@@ -722,12 +727,9 @@ final class TaskPilotCoordinator: ObservableObject {
             automatedOpenClawSucceeded = true
             automatedOpenClawInstalledOnly = false
             lastOpenClawProbeAt = .distantPast
+            readinessStatusSuppressedUntil = .distantPast
             Task {
                 await refreshReadiness()
-                pinStatus(openClawConfigured
-                    ? "OpenClaw and the Gemini model chain are installed, running, and verified"
-                    : "OpenClaw finished setup; click Recheck if readiness is still updating",
-                    for: 30)
             }
         case let .failed(message):
             isAutomatingOpenClawSetup = false
@@ -766,10 +768,10 @@ final class TaskPilotCoordinator: ObservableObject {
         pinStatus("Rechecking OpenClaw…")
         Task {
             await refreshReadiness()
-            pinStatus(openClawConfigured
-                ? "OpenClaw is ready — \(TaskPilotIdentity.displayName) will use its configured model, memory, and tools"
-                : openClawDetail,
-                for: 25)
+            if status == "Rechecking OpenClaw…" {
+                readinessStatusSuppressedUntil = .distantPast
+                updateReadinessStatus()
+            }
         }
     }
 
@@ -974,7 +976,7 @@ final class TaskPilotCoordinator: ObservableObject {
     // MARK: - Displays, cleanup, and notifications
 
     func createAgentDisplay() {
-        guard !isCreatingDisplay else { return }
+        guard !isActive, !isCreatingDisplay else { return }
         if !betterDisplay.isInstalled {
             betterDisplay.openDownloadPage()
             pinStatus("Install BetterDisplay, then return here")
@@ -1040,11 +1042,11 @@ final class TaskPilotCoordinator: ObservableObject {
             mainDisplayModePlacements = []
         }
         runsOnMainDisplay = enabled
+        agentDisplay = enabled ? displayService.mainDisplay() : displayService.agentDisplay()
         UserDefaults.standard.set(enabled, forKey: "OrbitAgent.runsOnMainDisplay")
         windowsPresentedOnMain = false
-        pinStatus(enabled
-            ? "Home Screen mode on — the agent works beside your other windows"
-            : "Background Screen mode on — the agent works on its separate display")
+        readinessStatusSuppressedUntil = .distantPast
+        updateReadinessStatus()
         Task { await refreshReadiness() }
     }
 

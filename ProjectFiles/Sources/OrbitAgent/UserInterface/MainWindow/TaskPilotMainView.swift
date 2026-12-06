@@ -970,7 +970,8 @@ struct TaskPilotMainView: View {
                 Button {
                     model.runTask()
                 } label: {
-                    Label("Run on Agent Screen", systemImage: "sparkles")
+                    Label(model.runsOnMainDisplay ? "Run on Main Screen" : "Run on Agent Screen",
+                          systemImage: "sparkles")
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
                 }
@@ -979,6 +980,22 @@ struct TaskPilotMainView: View {
                 .controlSize(.large)
                 .disabled(!model.canStart)
                 .keyboardShortcut(.return, modifiers: [.command])
+            } else if model.needsBackgroundScreenChoice {
+                HStack(spacing: 10) {
+                    Button("Set Up Background Screen") { model.showSettings() }
+                        .controlSize(.large)
+                    Button {
+                        model.setRunsOnMainDisplay(true)
+                    } label: {
+                        Label("Use Main Screen", systemImage: "display")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                    .controlSize(.large)
+                    .accessibilityHint("Allows TaskPilot to see and control apps on your main display")
+                }
             } else {
                 Button {
                     model.showSettings()
@@ -1238,10 +1255,8 @@ private struct TaskPilotSetupView: View {
                     setupRow(
                         icon: "rectangle.2.swap",
                         title: "Screen placement",
-                        detail: model.runsOnMainDisplay
-                            ? "Home Screen mode is on. \(TaskPilotIdentity.displayName) sees and controls apps on your main display; its own windows remain protected."
-                            : "Background Screen mode is on. Agent apps stay on the separate \(TaskPilotIdentity.compatibilityAgentScreenName).",
-                        complete: true
+                        detail: screenPlacementDetail,
+                        complete: model.agentDisplay != nil
                     ) {
                         Toggle("Run agent apps on my main screen", isOn: Binding(
                             get: { model.runsOnMainDisplay },
@@ -1249,6 +1264,12 @@ private struct TaskPilotSetupView: View {
                         ))
                         .toggleStyle(TaskPilotBlueSwitchStyle())
                         .disabled(model.isActive)
+                        if !model.runsOnMainDisplay && model.backgroundAgentDisplay == nil {
+                            Button(model.betterDisplayInstalled ? "Create or Connect Background Screen" : "Get BetterDisplay") {
+                                model.createAgentDisplay()
+                            }
+                            .disabled(model.isActive || model.isCreatingDisplay)
+                        }
                     }
 
                     setupRow(
@@ -1315,28 +1336,28 @@ private struct TaskPilotSetupView: View {
                     setupRow(
                         icon: "shippingbox.fill",
                         title: "OpenClaw",
-                        detail: model.openClawInstalled
+                        detail: !model.hasCheckedOpenClaw
+                            ? "Checking for the private OpenClaw installation."
+                            : model.openClawInstalled
                             ? "Detected \(model.openClawVersion.isEmpty ? "OpenClaw" : model.openClawVersion). Guided setup can securely apply the requested Gemini model chain again at any time."
                             : "Install OpenClaw and its private Node runtime now. A Gemini API key is optional during this download and can be added later.",
-                        complete: model.openClawInstalled
+                        complete: model.openClawInstalled,
+                        completeLabel: "Installed"
                     ) {
                         HStack {
                             Button(model.openClawInstalled ? "Manage OpenClaw" : "Install OpenClaw") {
                                 model.beginAutomatedOpenClawSetup()
                             }
+                            .disabled(!model.hasCheckedOpenClaw)
                             Button("Recheck") { model.recheckOpenClaw() }
                         }
                     }
 
                     setupRow(
                         icon: "brain.head.profile",
-                        title: "OpenClaw agent",
-                        detail: model.hasGeminiModelCheckFailure
-                            ? "No Gemini model responded. Reconfigure Gemini before running \(TaskPilotIdentity.displayName) through OpenClaw."
-                            : (model.openClawConfigured
-                                ? model.openClawDetail
-                                : model.openClawDetail),
-                        complete: model.openClawConfigured && !model.hasGeminiModelCheckFailure
+                        title: "OpenClaw gateway",
+                        detail: model.openClawDetail,
+                        complete: model.openClawConfigured
                     ) {
                         HStack {
                             Button(model.openClawConfigured || model.hasGeminiModelCheckFailure
@@ -1372,7 +1393,7 @@ private struct TaskPilotSetupView: View {
                         detail: model.hasAccessibilityPermission && model.hasScreenRecordingPermission
                             ? capturePermissionDetail
                             : "\(TaskPilotIdentity.displayName) reads the live authorization for this running app and refreshes automatically. A stale System Settings row is never shown as permission that the current app does not actually have.",
-                        complete: model.hasAccessibilityPermission && model.hasScreenRecordingPermission
+                        complete: model.hasAccessibilityPermission && model.captureAuthorization == .authorized
                     ) {
                         VStack(alignment: .leading, spacing: 9) {
                             HStack(spacing: 12) {
@@ -1439,6 +1460,18 @@ private struct TaskPilotSetupView: View {
         }
     }
 
+    private var screenPlacementDetail: String {
+        if model.runsOnMainDisplay {
+            return model.agentDisplay == nil
+                ? "Connect a main display."
+                : "TaskPilot sees and controls apps on your main display. Its own windows remain protected."
+        }
+        if let display = model.backgroundAgentDisplay {
+            return "Agent apps run on \(display.name)."
+        }
+        return "No separate screen is connected. Use your main screen, connect another display, or create a virtual screen with BetterDisplay."
+    }
+
     private var permissionButtonColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 145), spacing: 8), count: 3)
     }
@@ -1463,6 +1496,7 @@ private struct TaskPilotSetupView: View {
         title: String,
         detail: String,
         complete: Bool,
+        completeLabel: String = "Ready",
         iconTint: Color? = nil,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
@@ -1479,7 +1513,7 @@ private struct TaskPilotSetupView: View {
                     Text(title).font(.headline)
                     Spacer()
                     if complete {
-                        Label("Ready", systemImage: "checkmark.circle.fill")
+                        Label(completeLabel, systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                     }

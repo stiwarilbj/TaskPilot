@@ -552,7 +552,8 @@ final class AgentAutomationBridge {
                       targetRequirementIDs.count <= 32,
                       Set(targetRequirementIDs).count == targetRequirementIDs.count,
                       targetRequirementIDs.allSatisfy({ $0.range(of: #"^r[1-9][0-9]{0,3}$"#, options: .regularExpression) != nil }),
-                      (rawIntendedTarget == nil || (intendedTarget?.utf8.count ?? Int.max) <= 240) else {
+                      (rawIntendedTarget == nil || rawIntendedTarget is NSNull ||
+                       (intendedTarget?.utf8.count ?? Int.max) <= 240) else {
                     throw TargetChoiceError.superseded
                 }
                 let boundaryCheck: ([String: Any], [StopBoundaryRecord]) throws -> Void = { action, boundaries in

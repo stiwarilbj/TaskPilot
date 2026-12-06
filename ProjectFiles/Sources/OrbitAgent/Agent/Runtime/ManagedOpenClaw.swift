@@ -788,6 +788,15 @@ enum ManagedGatewayHost {
                         writeHealth(current, state:"recovering", detail:"Private Gateway restart circuit is open; waiting before another local probe", root:root, fault:faults.healthEvent(gatewayFault))
                         continue
                     }
+                    let executable = URL(fileURLWithPath: current.executable)
+                    let environment = current.environment
+                    func checkHealth(timeout: Int) -> Bool {
+                        let result = ownedCommand(root:root, executable:executable,
+                            arguments:["health", "--json", "--timeout", String(timeout * 1000)],
+                            timeout:TimeInterval(timeout + 3), environment:environment)
+                        return result.status == 0 && Self.object(result.output)?["ok"] as? Bool == true
+                    }
+                    var healthy = false
                     if gateway == nil {
                         budget.restartReserved = false
                         try write(budget, to:root.appendingPathComponent("recovery.json"))
@@ -798,7 +807,8 @@ enum ManagedGatewayHost {
                             guard moved.status == 0 else { throw ManagedOpenClawError.command("No private Gateway endpoint is available.") }
                             descriptor = nil; continue
                         }
-                        let validation = ownedCommand(root:root, executable: URL(fileURLWithPath: current.executable), arguments:["config", "validate"], timeout:15, environment:current.environment)
+                        let validation = ownedCommand(root:root, executable:executable,
+                            arguments:["config", "validate"], timeout:15, environment:environment)
                         if validation.status != 0 {
                             _ = fault(.configuration, .healthCheck)
                             nextAudit = 0
@@ -806,7 +816,7 @@ enum ManagedGatewayHost {
                         }
                         let process = SubprocessSupervisor()
                         let output = try BufferedProcessOutput(maximumBytes:0, merged:true)
-                        process.executableURL = URL(fileURLWithPath: current.executable)
+                        process.executableURL = executable
                         process.arguments = ["gateway", "run", "--bind", "loopback", "--port", String(current.port)]
                         process.terminationHandler = { _ in wake.signal() }
                         process.whenTreeExits { wake.signal() }
@@ -814,7 +824,7 @@ enum ManagedGatewayHost {
                             try write(ManagedProcessIdentity(pid:identity.pid,seconds:identity.seconds,microseconds:identity.microseconds),
                                       to:root.appendingPathComponent("gateway-root.json"))
                         }
-                        process.environment = current.environment
+                        process.environment = environment
                         process.standardOutput = output.stdout; process.standardError = output.stderr
                         try process.run(); output.closeWriters(); gateway = process; capture = output
                         writeHealth(current, state:"recovering", detail:"Starting TaskPilot’s private Gateway", root:root, fault:faults.healthEvent(gatewayFault))
@@ -822,13 +832,12 @@ enum ManagedGatewayHost {
                         let deadline = ProcessInfo.processInfo.systemUptime + 20
                         repeat {
                             if !clientsAlive(root: root) { break }
-                            let health = ownedCommand(root:root, executable:URL(fileURLWithPath:current.executable), arguments:["health", "--json", "--timeout", "2000"], timeout:5, environment:current.environment)
-                            if health.status == 0 { break }
+                            healthy = checkHealth(timeout: 2)
+                            if healthy { break }
                             Thread.sleep(forTimeInterval:0.2)
                         } while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline
                     }
-                    let result = ownedCommand(root:root, executable:URL(fileURLWithPath:current.executable), arguments:["health", "--json", "--timeout", "4000"], timeout:7, environment:current.environment)
-                    let healthy = result.status == 0 && Self.object(result.output)?["ok"] as? Bool == true
+                    if !healthy { healthy = checkHealth(timeout: 4) }
                     if healthy && !acpVerified {
                         let acp = ownedCommand(root:root, executable:runtimeURL, arguments:["--managed-acp-probe", "--managed-descriptor", descriptorURL.path], timeout:150, environment:current.environment)
                         acpVerified = acp.status == 0
