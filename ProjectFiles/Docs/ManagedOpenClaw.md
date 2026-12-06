@@ -307,7 +307,9 @@ The Gateway host keeps bounded vnode watches for the active sealed entry points,
 integrity manifest, private descriptor/configuration/wrapper/token/fingerprint,
 and their private parent directories. File write/replacement events dirty the
 appropriate in-memory cache scope; directory events first compare relevant
-children so health/process-ledger bookkeeping cannot trigger an audit loop.
+children so health and process-ledger writes cannot trigger an audit loop.
+An attribute-only event triggers a check when the watched metadata changes.
+File reads that only change access time leave the existing checks in place.
 Installation hints use the existing forced-full Python audit, bypassing digest
 reuse while preserving the seal and cached inode baseline. Configuration hints
 run the existing settings/credential validation. Hints coalesce for five seconds,
@@ -631,8 +633,14 @@ supported `config patch --stdin` interface. The model catalog is replaced as an
 exact leaf when it differs, which removes retired entries without rewriting
 unrelated settings. Repairs read back the managed settings. A state-directory
 and configuration-file device/inode fence is captured around each CLI operation
-and checked again before publishing the runtime descriptor. A changed identity
-stops activation and leaves the prior descriptor in place.
+and checked again before publishing the runtime descriptor. A successful config
+patch or credential import can atomically replace the JSON export with a private,
+owned file inside the same state directory. TaskPilot verifies the exported
+settings before activation.
+
+TaskPilot registers Gemini 3.8 Flash explicitly in the private Google provider
+because the pinned OpenClaw release predates that built-in catalog entry.
+[OpenClaw 2026.10.5 release notes](https://docs.openclaw.ai/releases/2026.10.5)
 
 ## Gateway lifecycle wakeups
 

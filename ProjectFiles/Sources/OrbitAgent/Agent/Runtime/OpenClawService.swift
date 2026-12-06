@@ -159,10 +159,8 @@ final class OpenClawService {
         "google/gemini-3.1-flash-lite"
     ]
     static let fallbackGeminiModels = [
-        "google/gemini-2.5-flash-lite",
         "google/gemini-3.8-flash",
-        "google/gemini-3-flash-preview",
-        "google/gemini-2.5-flash"
+        "google/gemini-3-flash-preview"
     ]
     static let allGeminiModels = primaryGeminiModels + fallbackGeminiModels
     // OpenClaw's base configuration still needs one default plus fallbacks;
@@ -287,6 +285,7 @@ final class OpenClawService {
                 guard Date() >= provisionAfter else {
                     throw ManagedOpenClawError.command(provisioningResourceDetail ?? "Private OpenClaw installation is waiting for network recovery; TaskPilot will retry automatically.")
                 }
+                try ManagedGatewayHost.recoverOrphanedGateway()
                 let resources = Bundle.main.resourceURL!.appendingPathComponent("OpenClaw/managed")
                 let result = Self.run(executable: runtime,
                     arguments: ["--managed-openclaw", "ensure", "--managed-resources", resources.path],

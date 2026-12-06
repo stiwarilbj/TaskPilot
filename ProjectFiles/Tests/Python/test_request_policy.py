@@ -221,9 +221,9 @@ class RequestPolicyTests(unittest.TestCase):
             raise RuntimeError('HTTP 503 Retry-After: 45')
         with self.assertRaises(RuntimeError):
             router.execute(operation)
-        self.assertEqual(len(self.calls), 8)
+        self.assertEqual(len(self.calls), len(policy.ALL_MODELS) + 2)
         self.assertEqual(router.metrics['retries'], 2)
-        self.assertTrue(all(at >= 1045 for _, at in self.calls[6:]))
+        self.assertTrue(all(at >= 1045 for _, at in self.calls[len(policy.ALL_MODELS):]))
 
     def test_quota_waits_until_reported_reset_without_retry(self):
         router = self.router()
@@ -798,10 +798,10 @@ class RequestPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = policy.RuntimeState('key', 'version', Path(directory))
             values = {
-                'agents.defaults.modelPolicy.allow': ['google/gemini-3.5-flash', 'google/gemini-3.6-flash', 'google/gemini-3.7-flash', 'other/custom'],
+                'agents.defaults.modelPolicy.allow': ['google/gemini-2.5-flash', 'google/gemini-3.5-flash', 'google/gemini-3.6-flash', 'google/gemini-3.7-flash', 'other/custom'],
                 'agents.defaults.model': {'primary':'google/gemini-3.7-flash', 'fallbacks':['google/gemini-3.6-flash','other/custom'], 'extra':'retained'},
                 'agents.defaults.imageModel': {'primary':'google/gemini-3.5-flash', 'fallbacks':['google/gemini-3.7-flash','other/custom']},
-                'agents.defaults.models': {'google/gemini-3.5-flash': {}, 'other/custom': {'alias':'custom'}},
+                'agents.defaults.models': {'google/gemini-2.5-flash-lite': {}, 'google/gemini-2.5-flash': {}, 'google/gemini-3.5-flash': {}, 'other/custom': {'alias':'custom'}},
             }
             writes = []
             def run(arguments, **kwargs):
@@ -819,7 +819,9 @@ class RequestPolicyTests(unittest.TestCase):
             self.assertEqual(settings['agents.defaults.model']['extra'], 'retained')
             self.assertIn('other/custom', settings['agents.defaults.modelPolicy.allow'])
             self.assertEqual(settings['agents.defaults.models'], {'other/custom':{'alias':'custom'}})
-            self.assertFalse(any('gemini-3.5-flash"' in json.dumps(value) or 'gemini-3.6-flash"' in json.dumps(value) or 'gemini-3.7-flash"' in json.dumps(value) for _, value in writes))
+            for version in ("2.5", "3.5", "3.6", "3.7"):
+                self.assertNotIn(f'gemini-{version}-flash"', json.dumps(settings))
+            self.assertNotIn('gemini-2.5-flash-lite', json.dumps(settings))
             self.assertTrue(all(setting.startswith('agents.defaults.') for setting, _ in writes))
 
     def test_bridge_model_control_requires_acknowledgement_and_no_prompt(self):
@@ -870,7 +872,7 @@ class RequestPolicyTests(unittest.TestCase):
                 return 'ok'
             raise RuntimeError('unknown model')
         self.assertEqual(router.execute(operation), 'ok')
-        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(len(self.calls), len(policy.ALL_MODELS) + 1)
         self.assertEqual(self.calls[-1], (policy.PRIMARY_MODELS[0], 1800000000))
 
     def test_reconnect_waits_for_gateway_terminal_acknowledgement(self):

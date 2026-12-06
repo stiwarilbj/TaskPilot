@@ -641,6 +641,29 @@ class ProvisioningTests(unittest.TestCase):
             managed.bounded_run([sys.executable, '-c', script, str(replacement), str(config)], path_fence=fence)
         self.assertEqual(json.loads(config.read_text()), {'new': True})
 
+    def test_configuration_writer_can_export_only_into_the_bound_private_directory(self):
+        state = self.root / 'state'; state.mkdir(mode=0o700)
+        config = state / 'openclaw.json'
+        managed.atomic_json(config, {'old': True})
+        fence = managed.ConfigurationPathFence(state, config)
+        command = [sys.executable, '-c', 'import os,sys; os.replace(sys.argv[1], sys.argv[2])']
+        replacement = state / 'replacement.json'
+        managed.atomic_json(replacement, {'new': True})
+        managed.bounded_run(command + [str(replacement), str(config)], path_fence=fence,
+                            allow_config_export=True)
+        self.assertEqual(json.loads(config.read_text()), {'new': True})
+        managed.atomic_json(replacement, {})
+        replacement.chmod(0o644)
+        with self.assertRaises(managed.ConfigurationPathError):
+            managed.bounded_run(command + [str(replacement), str(config)], path_fence=fence,
+                                allow_config_export=True)
+        before = fence.snapshot()
+        state.rename(self.root / 'previous')
+        state.mkdir(mode=0o700)
+        managed.atomic_json(config, {})
+        with self.assertRaises(managed.ConfigurationPathError):
+            fence.verify(before, allow_config_export=True)
+
     def test_read_only_database_health_is_bounded_and_distinguishes_corruption(self):
         import sqlite3
         state = self.root / 'state'; state.mkdir(mode=0o700)
@@ -745,6 +768,10 @@ class ProvisioningTests(unittest.TestCase):
         (package / 'native-x64-prebuild.node').write_bytes(alternate + command)
         manifest = {**self.manifest, 'compatibility': {'version':1, 'architectures':['arm64'], 'minimum_macos':'13.5'}}
         self.assertEqual(managed.verify_native_addons(package, manifest, process_arch='arm64', macos_version='14.0'), 1)
+        # Reproduce the pinned package inventory without creating thousands of fixture files.
+        inventory = [(str(package), [], ['resource.js'] * 37261 + ['native.node', 'native-x64-prebuild.node'])]
+        with patch.object(managed.os, 'walk', return_value=iter(inventory)):
+            self.assertEqual(managed.verify_native_addons(package, manifest, process_arch='arm64', macos_version='14.0'), 1)
         with self.assertRaisesRegex(managed.ManagedRuntimeError, 'bounded work limit'):
             managed.verify_native_addons(package, manifest, maximum_files=0, process_arch='arm64', macos_version='14.0')
 

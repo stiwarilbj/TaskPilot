@@ -8,17 +8,24 @@ DIST_DIR="$BUILD_SUPPORT_DIR/openclaw-runtime-dist"
 BUILD_DIR="$BUILD_SUPPORT_DIR/pyinstaller-build"
 SPEC_DIR="$BUILD_SUPPORT_DIR/pyinstaller-spec"
 CONFIG_DIR="$BUILD_SUPPORT_DIR/pyinstaller-config"
-PYTHON="${ORBIT_BUILD_PYTHON:-/opt/homebrew/bin/python3.11}"
+PYTHON="${ORBIT_BUILD_PYTHON:-$(command -v python3.11 || true)}"
+if [[ -z "$PYTHON" ]]; then
+  for candidate in /opt/homebrew/bin/python3.11 /usr/local/bin/python3.11; do
+    if [[ -x "$candidate" ]]; then
+      PYTHON="$candidate"
+      break
+    fi
+  done
+fi
+if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))' 2>/dev/null; then
+  echo "Building the bundled OpenClaw bridge requires Python 3.11. Set ORBIT_BUILD_PYTHON if it is installed outside PATH." >&2
+  exit 1
+fi
 
-python3 "$PROJECT_FILES_DIR/Scripts/generate-action-contract.py" --check
+"$PYTHON" "$PROJECT_FILES_DIR/Scripts/generate-action-contract.py" --check
 
 mkdir -p "$CONFIG_DIR"
 export PYINSTALLER_CONFIG_DIR="$CONFIG_DIR"
-
-if [[ ! -x "$PYTHON" ]]; then
-  echo "Python 3.11 is required to build the bundled OpenClaw bridge: $PYTHON" >&2
-  exit 1
-fi
 
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   "$PYTHON" -m venv "$VENV_DIR"

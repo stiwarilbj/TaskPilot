@@ -177,9 +177,12 @@ final class ManagedRuntimeFileHints {
                 if events.contains(.revoke) || current.directory && !events.intersection([.rename, .delete]).isEmpty {
                     self.pending.insert(.rescanRequired)
                 }
-                // File write notifications invalidate even if metadata appears
-                // unchanged. Directory notifications first inspect relevant children.
-                if !current.directory { self.pending.formUnion(scope) }
+                // APFS can report file reads as attribute changes. Reconcile
+                // those against mode, timestamps, and identity. Content writes
+                // still invalidate even if the sampled metadata is unchanged.
+                if !current.directory && !events.subtracting(.attrib).isEmpty {
+                    self.pending.formUnion(scope)
+                }
                 self.reconcile(markChanges: true)
             }
             cancellations.enter()

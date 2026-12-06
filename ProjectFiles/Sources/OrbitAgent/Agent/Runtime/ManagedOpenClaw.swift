@@ -521,13 +521,73 @@ enum ManagedGatewayHost {
             details.joined(separator: " ") + " TaskPilot will continue through its normal recovery checks."
     }
 
-    static func run(descriptorURL: URL, runtimeURL: URL) -> Int32 {
-        let root = descriptorURL.deletingLastPathComponent()
+    private static func gatewayOwnershipRecords(root: URL) -> [URL] {
+        ["gateway-root.json", "gateway-processes.json"].map { root.appendingPathComponent($0) }
+    }
+
+    private static func withGatewayOwnership(root: URL, _ work: () -> Int32) -> Int32 {
         guard (try? PrivateDirectoryPermissions.check(root)) != nil else { return 1 }
         let lock = open(root.appendingPathComponent("gateway-owner.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0 else { return 1 }
         defer { close(lock) }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return 0 } // Another valid host owns drainage too.
+        // A live host can handle offline configuration requests itself.
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return errno == EWOULDBLOCK ? 0 : 1 }
+        return work()
+    }
+
+    static func recoverOrphanedGateway(root: URL = ManagedOpenClawDescriptor.root) throws {
+        let records = gatewayOwnershipRecords(root: root)
+        guard records.contains(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              (try? PrivateDirectoryPermissions.check(root)) != nil else { return }
+        guard withGatewayOwnership(root: root, { drainRecordedGateway(records) ? 0 : 1 }) == 0 else {
+            throw ManagedOpenClawError.command("TaskPilot could not safely recover its private Gateway before updating its configuration.")
+        }
+    }
+
+    private static func drainRecordedGateway(_ records: [URL]) -> Bool {
+        // The root was durably recorded while suspended, before it could fork.
+        // Capture live group members before retirement; after root exit, signal
+        // only those recorded birth identities (never a potentially reused group).
+        var abandoned: [ManagedProcessIdentity] = []
+        let oldOwner: ManagedProcessIdentity?
+        let oldProcesses: [ManagedProcessIdentity]?
+        do {
+            oldOwner = try PrivateRuntimeMetadata.decodeIfPresent(ManagedProcessIdentity.self,
+                from: records[0])
+            oldProcesses = try PrivateRuntimeMetadata.decodeIfPresent([ManagedProcessIdentity].self,
+                from: records[1], maximum: PrivateRuntimeMetadata.processListBytes)
+        } catch { return false } // Unknown ownership cannot authorize a replacement Gateway.
+        if let owner = oldOwner, owner.alive {
+            var members = [TPProcessIdentity](repeating:TPProcessIdentity(),count:65536)
+            let count = tp_process_group_snapshot(owner.pid,&members,Int32(members.count))
+            if count < 0 { return false } // Ownership cannot be safely handed off.
+            abandoned = [owner] + members.prefix(Int(count)).map { ManagedProcessIdentity(pid:$0.pid,seconds:$0.seconds,microseconds:$0.microseconds) }
+            if owner.alive { _ = Darwin.kill(-owner.pid,SIGTERM) }
+        }
+        // Recover only recorded birth identities. Never signal a reused PID or an unrelated listener.
+        if let old = oldProcesses {
+            abandoned += old
+            for process in abandoned where process.alive { _ = Darwin.kill(process.pid, SIGTERM) }
+            Thread.sleep(forTimeInterval: 0.2)
+            for process in abandoned where process.alive { _ = Darwin.kill(process.pid, SIGKILL) }
+        }
+        for process in abandoned where process.alive { _ = Darwin.kill(process.pid,SIGKILL) }
+        let drainage = ProcessInfo.processInfo.systemUptime + 5
+        while abandoned.contains(where: { $0.alive }) && ProcessInfo.processInfo.systemUptime < drainage { Thread.sleep(forTimeInterval:0.02) }
+        guard !abandoned.contains(where: { $0.alive }) else { return false }
+        for record in records { try? FileManager.default.removeItem(at: record) }
+        return true
+    }
+
+    static func run(descriptorURL: URL, runtimeURL: URL) -> Int32 {
+        let root = descriptorURL.deletingLastPathComponent()
+        return withGatewayOwnership(root: root) {
+            runOwned(root: root, descriptorURL: descriptorURL, runtimeURL: runtimeURL)
+        }
+    }
+
+    private static func runOwned(root: URL, descriptorURL: URL, runtimeURL: URL) -> Int32 {
+        let records = gatewayOwnershipRecords(root: root)
         var budget: GatewayRecoveryBudget
         do {
             budget = try PrivateRuntimeMetadata.decodeIfPresent(GatewayRecoveryBudget.self,
@@ -568,42 +628,12 @@ enum ManagedGatewayHost {
             _ = OpenClawService.run(executable:runtimeURL,
                 arguments:["--managed-openclaw", "collect-profiles", "--managed-descriptor", descriptorURL.path], timeout:5)
         }
-        // The root was durably recorded while suspended, before it could fork.
-        // Capture live group members before retirement; after root exit, signal
-        // only those recorded birth identities (never a potentially reused group).
-        var abandoned: [ManagedProcessIdentity] = []
-        let oldOwner: ManagedProcessIdentity?
-        let oldProcesses: [ManagedProcessIdentity]?
-        do {
-            oldOwner = try PrivateRuntimeMetadata.decodeIfPresent(ManagedProcessIdentity.self,
-                from: root.appendingPathComponent("gateway-root.json"))
-            oldProcesses = try PrivateRuntimeMetadata.decodeIfPresent([ManagedProcessIdentity].self,
-                from: root.appendingPathComponent("gateway-processes.json"), maximum: PrivateRuntimeMetadata.processListBytes)
-        } catch { return 1 } // Unknown ownership cannot authorize a replacement Gateway.
-        if let owner = oldOwner, owner.alive {
-            var members = [TPProcessIdentity](repeating:TPProcessIdentity(),count:65536)
-            let count = tp_process_group_snapshot(owner.pid,&members,Int32(members.count))
-            if count < 0 { return 1 } // Ownership cannot be safely handed off.
-            abandoned = members.prefix(Int(count)).map { ManagedProcessIdentity(pid:$0.pid,seconds:$0.seconds,microseconds:$0.microseconds) }
-            if owner.alive { _ = Darwin.kill(-owner.pid,SIGTERM) }
-        }
-        // Recover only recorded birth identities. Never signal a reused PID or an unrelated listener.
-        if let old = oldProcesses {
-            abandoned += old
-            for process in abandoned where process.alive { _ = Darwin.kill(process.pid, SIGTERM) }
-            Thread.sleep(forTimeInterval: 0.2)
-            for process in abandoned where process.alive { _ = Darwin.kill(process.pid, SIGKILL) }
-        }
-        for process in abandoned where process.alive { _ = Darwin.kill(process.pid,SIGKILL) }
-        let drainage = ProcessInfo.processInfo.systemUptime + 5
-        while abandoned.contains(where: { $0.alive }) && ProcessInfo.processInfo.systemUptime < drainage { Thread.sleep(forTimeInterval:0.02) }
-        guard !abandoned.contains(where: { $0.alive }) else { return 1 }
-        // Install cleanup only after ownership records have been accepted and
-        // their processes drained. Invalid records must survive for inspection.
+        // Invalid records must survive for inspection.
+        guard drainRecordedGateway(records) else { return 1 }
         defer {
             teardown()
             collectUnusedProfiles()
-            for name in ["gateway-processes.json", "gateway-root.json"] { try? FileManager.default.removeItem(at:root.appendingPathComponent(name)) }
+            for record in records { try? FileManager.default.removeItem(at: record) }
         }
         collectUnusedProfiles()
         while true {

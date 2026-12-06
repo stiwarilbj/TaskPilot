@@ -16,21 +16,20 @@ WORK_DIR="$PROJECT_FILES_DIR/.taskpilot-build"
 BUILD_DIR="$WORK_DIR/swift-build"
 MODULE_CACHE="$WORK_DIR/swiftpm-module-cache"
 CLANG_CACHE="$WORK_DIR/clang-module-cache"
-APP_BUNDLE="$PROJECT_ROOT/$APP_NAME.app"
-APP_CONTENTS="$APP_BUNDLE/Contents"
-APP_MACOS="$APP_CONTENTS/MacOS"
-APP_RESOURCES="$APP_CONTENTS/Resources"
-APP_BINARY="$APP_MACOS/$PROCESS_NAME"
-INFO_PLIST="$APP_CONTENTS/Info.plist"
+APP_DESTINATION="$PROJECT_ROOT/$APP_NAME.app"
 RUNTIME_SOURCE="$WORK_DIR/openclaw-runtime-dist/orbit_openclaw_runtime"
-RUNTIME_DESTINATION="$APP_RESOURCES/AgentRuntime"
+RUNTIME_SOURCES="$PROJECT_FILES_DIR/AgentRuntime"
 OPENCLAW_RESOURCES="$PROJECT_FILES_DIR/Resources/OpenClaw"
 
-python3 "$PROJECT_FILES_DIR/Scripts/generate-action-contract.py" --check
+case "$MODE" in
+  run|--debug|debug|--logs|logs|--telemetry|telemetry|--verify|verify|--build-only|build-only) ;;
+  *)
+    echo "usage: $0 [run|--debug|--logs|--telemetry|--verify|--build-only]" >&2
+    exit 2
+    ;;
+esac
 
-if [[ "$MODE" != "--build-only" && "$MODE" != "build-only" ]]; then
-  pkill -x "$PROCESS_NAME" >/dev/null 2>&1 || true
-fi
+python3 "$PROJECT_FILES_DIR/Scripts/generate-action-contract.py" --check
 
 mkdir -p "$WORK_DIR" "$MODULE_CACHE" "$CLANG_CACHE"
 
@@ -40,43 +39,33 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$MODULE_CACHE"
 swift build --package-path "$PACKAGE_ROOT" --disable-sandbox --scratch-path "$BUILD_DIR"
 BUILD_BINARY="$(swift build --package-path "$PACKAGE_ROOT" --disable-sandbox --scratch-path "$BUILD_DIR" --show-bin-path)/$PROCESS_NAME"
 
-if [[ ! -x "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/openclaw_runtime.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/action_contract_generated.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/response_validation.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/task_evidence.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/artifact_acceptance.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/task_inputs.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/action_receipts.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/task_execution.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/task_destination.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/task_action_boundaries.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/action_boundary_policy.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/target_choices.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/bounded_transport.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/observation_context.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/observation_completeness.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/local_text_recognition.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/screen_coordinates.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/expected_effects.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/local_budget.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/evidence_consistency.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/recovery_cycles.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/command_intents.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/prompt_compiler.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/managed_openclaw.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/managed_spawn.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/private_runtime_metadata.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/managed_profiles.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/request_policy.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/lock_order.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/provider_errors.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/private_diagnostics.py" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" \
-      || "$PROJECT_FILES_DIR/AgentRuntime/requirements.txt" -nt "$RUNTIME_SOURCE/orbit_openclaw_runtime" ]]; then
+RUNTIME_BINARY="$RUNTIME_SOURCE/orbit_openclaw_runtime"
+if [[ ! -x "$RUNTIME_BINARY" ]] ||
+   [[ -n "$(find "$RUNTIME_SOURCES" -maxdepth 1 -type f -newer "$RUNTIME_BINARY" -print -quit)" ]] ||
+   [[ "$PROJECT_FILES_DIR/Scripts/build-openclaw-runtime.sh" -nt "$RUNTIME_BINARY" ]]; then
   "$PROJECT_FILES_DIR/Scripts/build-openclaw-runtime.sh"
 fi
 
-rm -rf "$APP_BUNDLE"
+STAGING_DIR="$(mktemp -d "$WORK_DIR/app.XXXXXX")"
+APP_BUNDLE="$STAGING_DIR/$APP_NAME.app"
+PREVIOUS_BUNDLE="$STAGING_DIR/previous.app"
+cleanup() {
+  if [[ -e "$PREVIOUS_BUNDLE" && ! -e "$APP_DESTINATION" ]]; then
+    if ! mv "$PREVIOUS_BUNDLE" "$APP_DESTINATION"; then
+      echo "Previous TaskPilot build is still at $PREVIOUS_BUNDLE" >&2
+      return
+    fi
+  fi
+  rm -rf "$STAGING_DIR"
+}
+trap cleanup EXIT
+APP_CONTENTS="$APP_BUNDLE/Contents"
+APP_MACOS="$APP_CONTENTS/MacOS"
+APP_RESOURCES="$APP_CONTENTS/Resources"
+APP_BINARY="$APP_MACOS/$PROCESS_NAME"
+INFO_PLIST="$APP_CONTENTS/Info.plist"
+RUNTIME_DESTINATION="$APP_RESOURCES/AgentRuntime"
+
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 cp -R "$RUNTIME_SOURCE" "$RUNTIME_DESTINATION"
@@ -205,6 +194,39 @@ if [[ "$USED_STABLE_ADHOC" == "1" ]]; then
   fi
 fi
 
+/usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
+
+running_app_pids() {
+  local pid executable arguments
+  while IFS= read -r pid; do
+    executable="$(/bin/ps -ww -p "$pid" -o comm=)" || continue
+    [[ "$executable" == "$APP_DESTINATION/Contents/MacOS/$PROCESS_NAME" ]] || continue
+    arguments="$(/bin/ps -ww -p "$pid" -o args=)" || continue
+    # Let the private supervisor drain its own gateway when the GUI exits.
+    [[ "$arguments" == *" --managed-openclaw-"* ]] || printf '%s\n' "$pid"
+  done < <(/usr/bin/pgrep -x "$PROCESS_NAME" || true)
+}
+
+if [[ "$MODE" != "--build-only" && "$MODE" != "build-only" ]]; then
+  while IFS= read -r pid; do
+    kill "$pid" 2>/dev/null || true
+  done < <(running_app_pids)
+  for attempt in {1..5}; do
+    [[ -z "$(running_app_pids)" ]] && break
+    sleep 1
+  done
+  if [[ -n "$(running_app_pids)" ]]; then
+    echo "TaskPilot is still running: $APP_DESTINATION" >&2
+    exit 1
+  fi
+fi
+if [[ -e "$APP_DESTINATION" ]]; then
+  mv "$APP_DESTINATION" "$PREVIOUS_BUNDLE"
+fi
+mv "$APP_BUNDLE" "$APP_DESTINATION"
+APP_BUNDLE="$APP_DESTINATION"
+APP_BINARY="$APP_BUNDLE/Contents/MacOS/$PROCESS_NAME"
+
 open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
 }
@@ -226,13 +248,15 @@ case "$MODE" in
     ;;
   --verify|verify)
     open_app
-    sleep 2
-    pgrep -x "$PROCESS_NAME" >/dev/null
+    for attempt in {1..15}; do
+      if [[ -n "$(running_app_pids)" ]]; then
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "The rebuilt TaskPilot app did not stay running: $APP_BUNDLE" >&2
+    exit 1
     ;;
   --build-only|build-only)
-    ;;
-  *)
-    echo "usage: $0 [run|--debug|--logs|--telemetry|--verify|--build-only]" >&2
-    exit 2
     ;;
 esac

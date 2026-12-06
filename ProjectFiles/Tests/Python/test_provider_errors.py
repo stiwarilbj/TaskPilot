@@ -242,7 +242,7 @@ class ProviderErrorTests(unittest.TestCase):
             with mock.patch.object(runtime, 'prepare_runtime', return_value=state), mock.patch.object(runtime, 'ACPClient', return_value=client), mock.patch.object(runtime, 'emit') as emit:
                 self.assertTrue(runtime.check_models('openclaw', 'key'))
             client.prompt.assert_called_once()
-            self.assertEqual([c['state'] for c in emit.call_args.kwargs['checks']], ['verified'] + ['configured'] * 5)
+            self.assertEqual([c['state'] for c in emit.call_args.kwargs['checks']], ['verified'] + ['configured'] * (len(policy.ALL_MODELS) - 1))
 
     def test_provider_json_bypasses_format_repair_without_hiding_codes(self):
         for response in [json.dumps(quota()), '```json\n' + json.dumps(quota()) + '\n```']:

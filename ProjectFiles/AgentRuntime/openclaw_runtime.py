@@ -853,7 +853,7 @@ def synchronize_model_configuration(path: str, state: RuntimeState) -> None:
 def _synchronize_model_configuration(path: str, state: RuntimeState) -> None:
     if state.configuration_version() == CONFIG_VERSION:
         return
-    removed = {f"google/gemini-{v}-flash" for v in ("3.5", "3.6", "3.7")}
+    removed = {f"google/gemini-{v}-flash" for v in ("2.5", "3.5", "3.6", "3.7")} | {"google/gemini-2.5-flash-lite"}
     def read(setting: str) -> Any:
         result = subprocess.run([path, "config", "get", setting], capture_output=True, text=True, timeout=15)
         if result.returncode:

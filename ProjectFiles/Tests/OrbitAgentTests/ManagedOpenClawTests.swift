@@ -170,6 +170,21 @@ final class ManagedOpenClawTests: XCTestCase {
         try Data("third".utf8).write(to:file)
         XCTAssertEqual(waitForHints(hints,at:10),.installation)
     }
+    func testFileHintsIgnoreReadsAndDetectPermissionChanges() throws {
+        let root = try hintFixture(), file = root.appendingPathComponent("code")
+        let contents = Data("code".utf8)
+        try contents.write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o640), 0)
+        let hints = ManagedRuntimeFileHints(root: root, watchNotificationGaps: false)
+        defer { hints.close() }
+        hints.configure([file: .installation])
+        XCTAssertEqual(try Data(contentsOf: file), contents)
+        hints.refresh()
+        XCTAssertTrue(hints.takeChanges(at: 0).isEmpty)
+        XCTAssertEqual(chmod(file.path, 0o600), 0)
+        XCTAssertEqual(waitForHints(hints), .installation)
+    }
+
     func testFileHintsCoalesceAndIgnoreUnrelatedBookkeeping() throws {
         let root = try hintFixture(), file = root.appendingPathComponent("config")
         try Data("first".utf8).write(to:file)
@@ -503,6 +518,8 @@ final class ManagedOpenClawTests: XCTestCase {
         XCTAssertEqual(runtimeArguments.filter { $0.contains("--managed-acp-probe") }.count, 1,
                        "Refreshing local connectivity must reuse ACP compatibility and make no provider verification call")
         XCTAssertFalse(runtimeArguments.contains { $0.contains("--check-models") })
+        try ManagedGatewayHost.recoverOrphanedGateway(root: root)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("gateway-root.json").path))
         XCTAssertEqual(ManagedGatewayHost.run(descriptorURL:url,runtimeURL:runtime),0)
         XCTAssertEqual(try String(contentsOf:root.appendingPathComponent("launches"),encoding:.utf8).split(separator:"\n").count,1)
         // Supported offline configuration updates must drain the owned tree,
@@ -522,6 +539,32 @@ final class ManagedOpenClawTests: XCTestCase {
         try FileManager.default.removeItem(at:client)
         wait(for:[ended],timeout:5)
         XCTAssertFalse(FileManager.default.fileExists(atPath:root.appendingPathComponent("gateway-processes.json").path))
+    }
+
+    func testOrphanRecoveryDrainsRecordedGatewayBeforeProvisioning() throws {
+        let root = try hintFixture()
+        XCTAssertEqual(chmod(root.path, 0o700), 0)
+        let journal = root.appendingPathComponent("gateway-root.json")
+        let gateway = SubprocessSupervisor()
+        gateway.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        gateway.arguments = ["60"]
+        gateway.onLaunchAcknowledged = { identity in
+            try ManagedGatewayHost.write(ManagedProcessIdentity(
+                pid: identity.pid, seconds: identity.seconds, microseconds: identity.microseconds), to: journal)
+        }
+        try gateway.run()
+        defer {
+            gateway.beginTeardown()
+            _ = gateway.waitForTree(ignoreInterrupt: true)
+            gateway.markOutputDrained()
+        }
+
+        let identity = try PrivateRuntimeMetadata.decodeIfPresent(ManagedProcessIdentity.self, from: journal)
+        XCTAssertEqual(identity?.alive, true)
+        try ManagedGatewayHost.recoverOrphanedGateway(root: root)
+        XCTAssertEqual(identity?.alive, false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("health.json").path))
     }
 
     func testOwnershipJournalPrecedesReleaseAndFailurePreventsEffects() throws {

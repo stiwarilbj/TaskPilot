@@ -27,12 +27,9 @@ from typing import Any, Callable, Mapping
 from lock_order import LockCategory, reserve
 
 PRIMARY_MODELS = ("google/gemini-3.5-flash-lite", "google/gemini-3.1-flash-lite")
-FALLBACK_MODELS = (
-    "google/gemini-2.5-flash-lite", "google/gemini-3.8-flash",
-    "google/gemini-3-flash-preview", "google/gemini-2.5-flash",
-)
+FALLBACK_MODELS = ("google/gemini-3.8-flash", "google/gemini-3-flash-preview")
 ALL_MODELS = PRIMARY_MODELS + FALLBACK_MODELS
-CONFIG_VERSION = 5
+CONFIG_VERSION = 6
 ERROR_POLICY_VERSION = 1
 VERIFICATION_CACHE_SECONDS = 600
 VERIFICATION_CLOCK_VERSION = 1

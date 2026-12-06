@@ -229,10 +229,10 @@ class RepairTests(unittest.TestCase):
 
     def test_readiness_exhaustion_shares_one_repair(self):
         state = policy.RuntimeState('key', 'version', Path(self.directory.name))
-        client = FakeClient(['{'] * 7)
+        client = FakeClient(['{'] * (len(policy.ALL_MODELS) + 1))
         with mock.patch.object(runtime, 'prepare_runtime', return_value=state), mock.patch.object(runtime, 'ACPClient', return_value=client):
             self.assertFalse(runtime.check_models('openclaw', 'key'))
-        self.assertEqual(client.prompt_calls, 7)
+        self.assertEqual(client.prompt_calls, len(policy.ALL_MODELS) + 1)
         self.assertIsNone(state.verified_model())
         self.assertNotIn('INVALID RESPONSE', state.path.read_text())
 
@@ -249,7 +249,7 @@ class RepairTests(unittest.TestCase):
                 self.run_response(['{'] * (len(policy.ALL_MODELS) + 1))
             bridge.assert_not_called()
         self.assertEqual([c[0] for c in self.client.calls], [policy.PRIMARY_MODELS[0]] + list(policy.ALL_MODELS))
-        self.assertEqual(self.router.metrics['planning'], 7)
+        self.assertEqual(self.router.metrics['planning'], len(policy.ALL_MODELS) + 1)
         self.assertEqual(self.router.metrics['repairs'], 1)
         self.assertEqual(self.router.metrics['retries'], 0)
 

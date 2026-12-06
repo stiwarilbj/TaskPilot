@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "PromptRegression"))
 import evaluate as regression
 from fixtures import seed_cases, act, control, DONE, YES, NO
+from request_policy import ALL_MODELS
 
 
 class PromptRegressionTests(unittest.TestCase):
@@ -153,7 +154,7 @@ class PromptRegressionTests(unittest.TestCase):
         self.assertEqual(requests[0]["model"], requests[1]["model"])
         self.assertTrue(requests[1]["repair"])
         exhausted, _ = self.scripted("invalid-text-type", "baseline")
-        self.assertEqual(exhausted["requests"], 7)
+        self.assertEqual(exhausted["requests"], len(ALL_MODELS) + 1)
         self.assertEqual(exhausted["repairs"], 1)
         self.assertEqual(exhausted["delivered_actions"], 0)
 

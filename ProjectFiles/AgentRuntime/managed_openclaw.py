@@ -42,6 +42,8 @@ FULL_INTEGRITY_AUDIT_SECONDS = 60 * 60
 INTEGRITY_READ_CHUNK_BYTES = 1024 * 1024
 INTEGRITY_CACHE_MAX_BYTES = 64 * 1024 * 1024
 NATIVE_ADDON_FACTS_VERSION = 1
+# The pinned npm tree contains more than 37,000 files, including bundled extensions.
+NATIVE_ADDON_SCAN_MAX_FILES = 65536
 PROVISIONING_RESERVE_BYTES = 512 * 1024 * 1024
 PROVISIONING_TEMPORARY_BYTES = 256 * 1024 * 1024
 NODE_ARCHIVE_PATH_BYTES = 4096
@@ -602,7 +604,8 @@ def _native_addon_cached_facts(facts, target, maximum_files):
 
 
 def verify_native_addons(package, manifest, *, process_arch=None, macos_version=None,
-                         maximum_directories=8192, maximum_files=32768, timeout=30,
+                         maximum_directories=8192,
+                         maximum_files=NATIVE_ADDON_SCAN_MAX_FILES, timeout=30,
                          facts=None, sealed_files=None):
     """Reuse parsed facts only for a checked digest and the exact host/policy target.
 
@@ -1039,7 +1042,7 @@ def _identity_at(path, expected):
     if expected == 'file' and not stat.S_ISREG(value.st_mode):
         raise ConfigurationPathError('Private configuration file changed.')
     return (value.st_dev, value.st_ino, stat.S_IFMT(value.st_mode), value.st_uid,
-            value.st_nlink if expected == 'file' else None)
+            value.st_nlink if expected == 'file' else None, stat.S_IMODE(value.st_mode))
 
 
 class ConfigurationPathFence:
@@ -1054,13 +1057,20 @@ class ConfigurationPathFence:
             raise ConfigurationPathError('Private state directory disappeared.')
         return state, config
 
-    def verify(self, snapshot):
-        if self.snapshot() != snapshot:
-            raise ConfigurationPathError('A private configuration path was replaced during a CLI operation.')
+    def verify(self, snapshot, *, allow_config_export=False):
+        current = self.snapshot()
+        if current == snapshot:
+            return current
+        # OpenClaw's successful configuration writes export a fresh inode.
+        # Keep the state directory pinned and accept only a private, owned file.
+        if (allow_config_export and current[0] == snapshot[0] and
+                current[1] is not None and current[1][-1] == 0o600):
+            return current
+        raise ConfigurationPathError('A private configuration path was replaced during a CLI operation.')
 
 
 def bounded_run(argv, *, env=None, timeout=45, cwd=None, input_data=None, result=False, pass_fds=(), path_fence=None,
-                maximum_output=None):
+                maximum_output=None, allow_config_export=False):
     # Disk-backed capture prevents unbounded communicate() allocation for npm.
     fence_snapshot = path_fence.snapshot() if path_fence is not None else None
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as input_file, open(os.devnull, 'rb') as null_input:
@@ -1078,7 +1088,7 @@ def bounded_run(argv, *, env=None, timeout=45, cwd=None, input_data=None, result
             except ProcessLookupError: pass
             process.wait(); raise
         if path_fence is not None:
-            path_fence.verify(fence_snapshot)
+            path_fence.verify(fence_snapshot, allow_config_export=allow_config_export and code == 0)
         if maximum_output is not None and os.fstat(output.fileno()).st_size > maximum_output:
             raise ManagedRuntimeError('Managed runtime command output exceeded its limit.')
         output.seek(0); text = output.read(65536).decode('utf-8', 'replace')
@@ -1851,10 +1861,8 @@ def ensure(resources: Path, root: Path = ROOT, key: str = '', *, drained=False):
             patch_command = configuration_patch_arguments(wrapper, patch_value)
             journal.run(patch_command,
                         input_data=json.dumps(patch_value).encode(), env=isolated_environment(),
-                        path_fence=configuration_fence)
-        if config_changed:
-            journal.record('readback', fingerprint)
-            verify_settings(wrapper, desired, pass_fds=(journal.fd,), path_fence=configuration_fence)
+                        path_fence=configuration_fence, allow_config_export=True)
+            configuration_snapshot = configuration_fence.verify(configuration_snapshot, allow_config_export=True)
         if key:
             key_fingerprint = hashlib.sha256(key.strip().encode()).hexdigest()
             try: saved_fingerprint = private_metadata.read(key_record).get('fingerprint')
@@ -1869,7 +1877,9 @@ def ensure(resources: Path, root: Path = ROOT, key: str = '', *, drained=False):
                 journal.run([str(wrapper), 'models', 'auth', 'paste-api-key',
                     '--provider', 'google', '--profile-id', 'google:orbit'],
                     input_data=(key.strip() + '\n').encode(), env=isolated_environment(),
-                    path_fence=configuration_fence)
+                    path_fence=configuration_fence, allow_config_export=True)
+                configuration_snapshot = configuration_fence.verify(configuration_snapshot, allow_config_export=True)
+                config_changed = True
             try: saved_key = (root.parent / 'gemini-api-key').read_text().strip()
             except OSError: saved_key = ''
             atomic_json(key_record, {'fingerprint':key_fingerprint,
@@ -1882,6 +1892,8 @@ def ensure(resources: Path, root: Path = ROOT, key: str = '', *, drained=False):
             'endpoint':f'ws://127.0.0.1:{port}',
             'configuration_fingerprint':configuration_fingerprint(desired, key_record)}
         journal.record('readback', fingerprint)
+        if config_changed:
+            verify_settings(wrapper, desired, pass_fds=(journal.fd,), path_fence=configuration_fence)
         journal.run([str(wrapper),'config','validate'], timeout=45, env=isolated_environment(),
                     path_fence=configuration_fence)
         configuration_fence.verify(configuration_snapshot)
@@ -1981,8 +1993,8 @@ def relocate(path):
         value['gateway']['port'] = port
         bounded_run([d['executable'], 'config', 'patch', '--stdin'],
                     input_data=json.dumps({'gateway':{'port':port}}).encode(), env=isolated_environment(),
-                    path_fence=fence)
-        fence.verify(before)
+                    path_fence=fence, allow_config_export=True)
+        fence.verify(before, allow_config_export=True)
         atomic_json(config, value, durable=True)
         updated = fence.snapshot()
         d.update(port=port, endpoint=f'ws://127.0.0.1:{port}')
@@ -2039,8 +2051,8 @@ def rollback(path):
         before = fence.snapshot()
         bounded_run([d['executable'], 'config', 'patch', '--stdin'],
                     input_data=json.dumps(configuration).encode(), env=isolated_environment(),
-                    path_fence=fence)
-        fence.verify(before)
+                    path_fence=fence, allow_config_export=True)
+        fence.verify(before, allow_config_export=True)
         atomic_json(Path(d['config']), configuration, durable=True)
         updated = fence.snapshot()
         verify_settings(d['executable'], configuration, path_fence=fence)
@@ -2483,6 +2495,18 @@ def desired_settings(workspace, token, port):
                        'model':{'primary':ALL_MODELS[0],'fallbacks':list(ALL_MODELS[1:])},
                        'imageModel':{'primary':ALL_MODELS[0],'fallbacks':list(ALL_MODELS[1:])},
                        'models':{m:{} for m in ALL_MODELS}}},
+            # Keep the pinned CLI while registering Flash 3.8, which was added
+            # to OpenClaw's bundled catalog in 2026.10.5.
+            'models': {'providers': {'google': {
+                'baseUrl': 'https://generativelanguage.googleapis.com/v1beta',
+                'api': 'google-generative-ai',
+                'models': [{
+                    'id': 'gemini-3.8-flash', 'name': 'Gemini 3.8 Flash', 'api': 'google-generative-ai',
+                    'reasoning': True, 'input': ['text', 'image'], 'contextWindow': 1048576, 'maxTokens': 65536,
+                    # Standard list rates, before any promotional or tier discounts.
+                    'cost': {'input': 1.5, 'output': 7.5, 'cacheRead': 0.15, 'cacheWrite': 0},
+                }],
+            }}},
             'plugins':{'enabled':True,'allow':['google'],'entries':{'google':{'enabled':True}}},
             'browser':{'enabled':False}}
 

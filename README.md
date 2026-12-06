@@ -4,7 +4,13 @@
 
 To use TaskPilot, double-click `TaskPilot.app` beside this README. It is right here at the first level, so you do not have to dig through the project files.
 
-To open the code, open `ProjectFiles` and double-click `Package.swift`. Choose Xcode if your Mac asks what should open it, then click the Run button. No weird Terminal setup just to look around.
+To work on the code in Xcode, open `ProjectFiles/Package.swift`. To rebuild and
+launch the complete app with its Python bridge and OpenClaw setup files, run
+this command from the same folder as this README.
+
+```sh
+ProjectFiles/Scripts/build-and-run.sh --verify
+```
 
 ## How it works
 
@@ -45,8 +51,8 @@ There is a slightly deeper, still readable map in [ProjectFiles/Documentation/Ar
 Open Settings, add a Gemini key, install OpenClaw, connect an agent screen, and allow the macOS permissions. The Settings page keeps the setup in one place.
 
 Tasks start with Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite if needed, and
-keep the successful model for subsequent decisions. Recovery tries the remaining
-models once in order: 2.5 Flash-Lite, 3.8 Flash, 3 Flash Preview, and 2.5 Flash.
+keep the successful model for subsequent decisions. Recovery tries 3.8 Flash
+and 3 Flash Preview in that order.
 At most two additional recoverable Lite retries are shared across each decision.
 Credential errors stop for repair; capacity errors respect provider cooldowns.
 OpenClaw’s exhausted internal recovery is not repeated in another full cycle.
@@ -87,11 +93,10 @@ trust after a browser download, so Gatekeeper may show “TaskPilot Not Opened.�
 This is separate from the Accessibility and Screen Recording permissions that
 TaskPilot requests after it launches.
 
-For a source copy that you trust on your own Mac, use macOS’s explicit
-one-time approval: Control-click `TaskPilot.app`, choose **Open**, then choose
-**Open** in the confirmation dialog. This does not grant Accessibility or
-Screen Recording access; those permissions must still be enabled in System
-Settings.
+For a source copy you trust, try opening `TaskPilot.app`. If macOS blocks
+it, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+Enable Accessibility and Screen Recording separately when TaskPilot asks.
+[Apple’s guide to opening apps on macOS](https://support.apple.com/en-us/102445)
 
 For a package that opens normally after download, run
 `ProjectFiles/Scripts/package-release.sh` on a Mac with a **Developer ID
