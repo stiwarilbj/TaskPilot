@@ -798,10 +798,10 @@ class RequestPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = policy.RuntimeState('key', 'version', Path(directory))
             values = {
-                'agents.defaults.modelPolicy.allow': ['google/gemini-2.5-flash', 'google/gemini-3.5-flash', 'google/gemini-3.6-flash', 'google/gemini-3.7-flash', 'other/custom'],
-                'agents.defaults.model': {'primary':'google/gemini-3.7-flash', 'fallbacks':['google/gemini-3.6-flash','other/custom'], 'extra':'retained'},
-                'agents.defaults.imageModel': {'primary':'google/gemini-3.5-flash', 'fallbacks':['google/gemini-3.7-flash','other/custom']},
-                'agents.defaults.models': {'google/gemini-2.5-flash-lite': {}, 'google/gemini-2.5-flash': {}, 'google/gemini-3.5-flash': {}, 'other/custom': {'alias':'custom'}},
+                'agents.defaults.modelPolicy.allow': ['google/gemini-2.5-flash', 'google/gemini-3.5-flash', 'google/gemini-3.6-flash', 'google/gemini-3.7-flash', 'google/gemini-3-flash-preview', 'other/custom'],
+                'agents.defaults.model': {'primary':'google/gemini-3.7-flash', 'fallbacks':['google/gemini-3-flash-preview','other/custom'], 'extra':'retained'},
+                'agents.defaults.imageModel': {'primary':'google/gemini-3.5-flash', 'fallbacks':['google/gemini-3-flash-preview','other/custom']},
+                'agents.defaults.models': {'google/gemini-2.5-flash-lite': {}, 'google/gemini-2.5-flash': {}, 'google/gemini-3.5-flash': {}, 'google/gemini-3-flash-preview': {}, 'other/custom': {'alias':'custom'}},
             }
             writes = []
             def run(arguments, **kwargs):
@@ -815,13 +815,11 @@ class RequestPolicyTests(unittest.TestCase):
                 runtime.synchronize_model_configuration('openclaw', state)
                 self.assertEqual(len(writes), count)
             settings = dict(writes)
-            self.assertEqual(settings['agents.defaults.model']['primary'], policy.PRIMARY_MODELS[0])
-            self.assertEqual(settings['agents.defaults.model']['extra'], 'retained')
-            self.assertIn('other/custom', settings['agents.defaults.modelPolicy.allow'])
+            routes = {'primary': policy.ALL_MODELS[0], 'fallbacks': list(policy.ALL_MODELS[1:])}
+            self.assertEqual(settings['agents.defaults.model'], {**routes, 'extra': 'retained'})
+            self.assertEqual(settings['agents.defaults.imageModel'], routes)
+            self.assertEqual(settings['agents.defaults.modelPolicy.allow'], [*policy.ALL_MODELS, 'other/custom'])
             self.assertEqual(settings['agents.defaults.models'], {'other/custom':{'alias':'custom'}})
-            for version in ("2.5", "3.5", "3.6", "3.7"):
-                self.assertNotIn(f'gemini-{version}-flash"', json.dumps(settings))
-            self.assertNotIn('gemini-2.5-flash-lite', json.dumps(settings))
             self.assertTrue(all(setting.startswith('agents.defaults.') for setting, _ in writes))
 
     def test_bridge_model_control_requires_acknowledgement_and_no_prompt(self):

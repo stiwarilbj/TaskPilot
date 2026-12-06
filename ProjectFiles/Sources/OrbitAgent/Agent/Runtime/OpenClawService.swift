@@ -160,7 +160,7 @@ final class OpenClawService {
     ]
     static let fallbackGeminiModels = [
         "google/gemini-3.8-flash",
-        "google/gemini-3-flash-preview"
+        "google/gemini-3.6-flash"
     ]
     static let allGeminiModels = primaryGeminiModels + fallbackGeminiModels
     // OpenClaw's base configuration still needs one default plus fallbacks;

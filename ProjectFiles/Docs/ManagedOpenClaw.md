@@ -630,8 +630,9 @@ close all companion handles, and add no generation requests.
 Configuration synchronization computes a nested delta from the known local
 configuration and applies only differing TaskPilot-owned leaves through the
 supported `config patch --stdin` interface. The model catalog is replaced as an
-exact leaf when it differs, which removes retired entries without rewriting
-unrelated settings. Repairs read back the managed settings. A state-directory
+exact leaf when it differs. The model policy allowlist and both fallback lists
+are also replaced so old selections cannot block a new model or keep a retired
+model available. Repairs read back the managed settings. A state-directory
 and configuration-file device/inode fence is captured around each CLI operation
 and checked again before publishing the runtime descriptor. A successful config
 patch or credential import can atomically replace the JSON export with a private,

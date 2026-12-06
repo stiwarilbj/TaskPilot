@@ -1160,7 +1160,7 @@ private struct TaskPilotSetupView: View {
                     setupRow(
                         icon: "key.fill",
                         title: "Gemini API key",
-                        detail: "Paste the key once. Save keeps it immediately in \(TaskPilotIdentity.displayName)’s private Application Support data without testing it. Check verifies image input and JSON output through TaskPilot, stops at the first working model, and saves the key after success. Saved keys return whenever the app opens, with no Keychain lookup.",
+                        detail: "For free API use, paste a key from a Gemini Free Tier project in Google AI Studio. Save keeps it privately on this Mac. Check tests image input and JSON output through TaskPilot and saves the key when a model works.",
                         complete: model.hasWorkingGeminiModel,
                         iconTint: model.hasWorkingGeminiModel
                             ? Color.green

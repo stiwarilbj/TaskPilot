@@ -2494,6 +2494,7 @@ def desired_settings(workspace, token, port):
             'agents':{'defaults':{'workspace':str(workspace),
                        'model':{'primary':ALL_MODELS[0],'fallbacks':list(ALL_MODELS[1:])},
                        'imageModel':{'primary':ALL_MODELS[0],'fallbacks':list(ALL_MODELS[1:])},
+                       'modelPolicy':{'allow':list(ALL_MODELS)},
                        'models':{m:{} for m in ALL_MODELS}}},
             # Keep the pinned CLI while registering Flash 3.8, which was added
             # to OpenClaw's bundled catalog in 2026.10.5.

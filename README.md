@@ -48,11 +48,15 @@ There is a slightly deeper, still readable map in [ProjectFiles/Documentation/Ar
 
 ## Setup
 
-Open Settings, add a Gemini key, install OpenClaw, connect an agent screen, and allow the macOS permissions. The Settings page keeps the setup in one place.
+Open Settings, add a Gemini API key from a Free Tier project in Google AI Studio, install OpenClaw, connect an agent screen, and allow the macOS permissions.
 
 Tasks start with Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite if needed, and
 keep the successful model for subsequent decisions. Recovery tries 3.8 Flash
-and 3 Flash Preview in that order.
+and 3.6 Flash in that order. All four support image input and text output at
+no charge on the Gemini API Free Tier, within Google's project limits. The
+project associated with the key determines what Google charges.
+[Gemini API pricing](https://aistudio.google.com/docs/pricing) · [Free Tier and billing](https://aistudio.google.com/docs/billing)
+
 At most two additional recoverable Lite retries are shared across each decision.
 Credential errors stop for repair; capacity errors respect provider cooldowns.
 OpenClaw’s exhausted internal recovery is not repeated in another full cycle.

@@ -622,6 +622,22 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(managed.configuration_patch_arguments('/private/openclaw', {'agents': {'defaults': {'models': {'new': {}}}}}),
                          ['/private/openclaw', 'config', 'patch', '--stdin', '--replace-path', 'agents.defaults.models'])
 
+    def test_managed_configuration_replaces_stale_model_policy(self):
+        from request_policy import ALL_MODELS
+
+        token = self.root / 'gateway-token'
+        token.write_text('fixture-token')
+        desired = managed.desired_settings(self.root / 'workspace', token, 24200)
+        actual = json.loads(json.dumps(desired))
+        actual['agents']['defaults']['modelPolicy'] = {
+            'allow': [*ALL_MODELS[:-1], 'google/gemini-3-flash-preview'],
+        }
+        self.assertFalse(managed.contains_settings(actual, desired))
+        self.assertEqual(managed.configuration_delta(actual, desired), {
+            'agents': {'defaults': {'modelPolicy': {'allow': list(ALL_MODELS)}}},
+        })
+        self.assertEqual(managed.merge_settings(actual, desired), desired)
+
     def test_configuration_path_fence_detects_state_and_config_replacement(self):
         state = self.root / 'state'; state.mkdir(mode=0o700)
         config = state / 'openclaw.json'; config.write_text('{}'); config.chmod(0o600)

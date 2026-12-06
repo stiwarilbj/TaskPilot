@@ -12,6 +12,11 @@ spec.loader.exec_module(probe)
 
 
 class GeminiProbeTests(unittest.TestCase):
+    def test_standalone_probe_uses_the_runtime_model_order(self):
+        from request_policy import ALL_MODELS
+
+        self.assertEqual(probe.MODELS, ALL_MODELS)
+
     def test_promotes_first_model_with_a_real_text_reply(self):
         seen = []
 

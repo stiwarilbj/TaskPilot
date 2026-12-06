@@ -34,7 +34,7 @@
 		</data>
 		<key>Resources/AgentRuntime/_internal/base_library.zip</key>
 		<data>
-		uy1K8NR6xTbtxsANNjlAImyOlNg=
+		JnU0RMrbdwvm+IRxMwSEc3fGaBI=
 		</data>
 		<key>Resources/AgentRuntime/_internal/libcrypto.3.dylib</key>
 		<data>
@@ -246,7 +246,7 @@
 		</data>
 		<key>Resources/AgentRuntime/orbit_openclaw_runtime</key>
 		<data>
-		MYJPghhRwJdmHahtnUd+TJJzIXc=
+		Vboj215/yzZvi3YjZ6F2hXnueoY=
 		</data>
 		<key>Resources/OpenClaw/action-contract.sh</key>
 		<data>
@@ -254,7 +254,7 @@
 		</data>
 		<key>Resources/OpenClaw/gemini-probe.py</key>
 		<data>
-		4heAff/KcbgJN/2vGxYIhQwEtwg=
+		vj8nT8brHKmnEHHs/+PWdNJaoNw=
 		</data>
 		<key>Resources/OpenClaw/managed/package-lock.json</key>
 		<data>
@@ -332,7 +332,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			48hGx5P1TbJF8XsRszwloKkRZ1vPcc8v+sR/7yzMaIc=
+			qbPCLgqtkqHM8sDD36j33UkSo1W+9gjeSep8dK3Pgi0=
 			</data>
 		</dict>
 		<key>Resources/AgentRuntime/_internal/libcrypto.3.dylib</key>
@@ -703,7 +703,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			80DjKnftQGQFUvbXve8PkjF156yjAH7h89UsRlSB4JM=
+			npZ6HioGrolXHux87PLuycZi/puLRbcz2vNk7K45KSw=
 			</data>
 		</dict>
 		<key>Resources/OpenClaw/action-contract.sh</key>
@@ -717,7 +717,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			VAGvT8EXyPoFadJdTGpJ4H1xCJcAwitnQLsB3iT7E/0=
+			qpW0ZSGs4F+6T1QTvJVbvZE4Tma5PYvTiARxqja08AU=
 			</data>
 		</dict>
 		<key>Resources/OpenClaw/managed/package-lock.json</key>

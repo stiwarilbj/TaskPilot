@@ -853,7 +853,13 @@ def synchronize_model_configuration(path: str, state: RuntimeState) -> None:
 def _synchronize_model_configuration(path: str, state: RuntimeState) -> None:
     if state.configuration_version() == CONFIG_VERSION:
         return
-    removed = {f"google/gemini-{v}-flash" for v in ("2.5", "3.5", "3.6", "3.7")} | {"google/gemini-2.5-flash-lite"}
+    removed = {
+        "google/gemini-2.5-flash",
+        "google/gemini-2.5-flash-lite",
+        "google/gemini-3-flash-preview",
+        "google/gemini-3.5-flash",
+        "google/gemini-3.7-flash",
+    }
     def read(setting: str) -> Any:
         result = subprocess.run([path, "config", "get", setting], capture_output=True, text=True, timeout=15)
         if result.returncode:
@@ -870,13 +876,13 @@ def _synchronize_model_configuration(path: str, state: RuntimeState) -> None:
     allowed = read("agents.defaults.modelPolicy.allow") or []
     extras = [m for m in allowed if isinstance(m, str) and m not in ALL_MODELS and m not in removed] if isinstance(allowed, list) else []
     write("agents.defaults.modelPolicy.allow", list(ALL_MODELS) + extras)
+    # OpenClaw also retries internally, so its default routes must use the same models as TaskPilot.
+    routes = {"primary": ALL_MODELS[0], "fallbacks": list(ALL_MODELS[1:])}
     model = read("agents.defaults.model")
-    current = model if isinstance(model, dict) else {}
-    extras = [m for m in current.get("fallbacks", []) if m not in ALL_MODELS and m not in removed]
-    write("agents.defaults.model", {**current, "primary": PRIMARY_MODELS[0], "fallbacks": list(ALL_MODELS[1:]) + extras})
+    write("agents.defaults.model", {**(model if isinstance(model, dict) else {}), **routes})
     image = read("agents.defaults.imageModel")
-    if isinstance(image, dict):
-        write("agents.defaults.imageModel", {**image, "primary": PRIMARY_MODELS[0], "fallbacks": [m for m in image.get("fallbacks", []) if m not in removed and m != PRIMARY_MODELS[0]]})
+    if image is not None:
+        write("agents.defaults.imageModel", {**(image if isinstance(image, dict) else {}), **routes})
     aliases = read("agents.defaults.models")
     if isinstance(aliases, dict) and removed.intersection(aliases):
         write("agents.defaults.models", {m: v for m, v in aliases.items() if m not in removed})
