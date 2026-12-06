@@ -170,7 +170,7 @@ class RuntimeInbox:
         try:
             return self.transport.get(key, timeout)
         except TimeoutError as error:
-            raise BridgeReplyLost("The native action reply did not arrive; checking its receipt") from error
+            raise BridgeReplyLost("The native bridge reply timed out", code="transport_request_timeout") from error
         except TransportFailure as error:
             raise BridgeReplyLost(str(error), connected=error.connected, code=error.code) from error
 

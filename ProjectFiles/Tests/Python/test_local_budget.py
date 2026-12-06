@@ -52,6 +52,43 @@ class LocalBudgetTests(unittest.TestCase):
         self.assertAlmostEqual(timeout, 0.6)
         self.assertNotIn('deadline', params)
 
+    def test_initial_observation_can_receive_a_reply_after_five_seconds(self):
+        observation = dict(elements=[])
+
+        def delayed_observation(method, display, params, timeout):
+            self.assertEqual(method, 'observe')
+            self.advance(5.1)
+            self.assertGreater(timeout, self.now)
+            return dict(ok=True, result=observation)
+
+        with mock.patch.object(runtime.time, 'monotonic', side_effect=lambda: self.now), \
+             mock.patch.object(runtime, 'bridge_exchange', side_effect=delayed_observation) as exchange:
+            self.assertEqual(runtime.observe_screen(1), observation)
+            exchange.assert_called_once()
+
+    def test_capture_retries_only_after_native_observation_finishes(self):
+        observation = dict(elements=[])
+        for code in ('observation_unstable', 'local_budget_exhausted'):
+            with self.subTest(code=code), mock.patch.object(runtime, 'emit'), \
+                 mock.patch.object(runtime, 'bridge_exchange', side_effect=[
+                     dict(ok=False, **native_failure(code)), dict(ok=True, result=observation)]) as exchange:
+                self.assertEqual(runtime.observe_screen(1), observation)
+                self.assertEqual([call.args[0] for call in exchange.call_args_list], ['observe', 'observe'])
+
+    def test_lost_observation_reply_gets_capture_error_without_receipt_or_overlap(self):
+        timeout = runtime.BridgeReplyLost('lost reply', code='transport_request_timeout')
+        with mock.patch.object(runtime, 'bridge_exchange', side_effect=timeout) as exchange:
+            with self.assertRaisesRegex(runtime.BridgeReplyLost, 'timed out while capturing the screen'):
+                runtime.observe_screen(1)
+            exchange.assert_called_once()
+
+    def test_nested_observation_cannot_extend_the_explicit_reply_wait(self):
+        with local_scope(1, 'verification', budget=self.budget), \
+             mock.patch.object(runtime, 'bridge_exchange', return_value=dict(ok=True, result={})) as exchange:
+            runtime.bridge_call('observe', 1, _reply_timeout=0.4)
+        self.assertLessEqual(exchange.call_args.args[2]['local_budget_ms'], 1000)
+        self.assertAlmostEqual(exchange.call_args.args[3], 0.4)
+
     def test_expired_budget_preserves_pending_mutation_and_makes_no_bridge_or_model_calls(self):
         context = TaskContext('fixture', 1, None)
         context.machine.phase = Phase.RECONCILING

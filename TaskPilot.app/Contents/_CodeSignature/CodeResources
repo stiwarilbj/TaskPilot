@@ -34,7 +34,7 @@
 		</data>
 		<key>Resources/AgentRuntime/_internal/base_library.zip</key>
 		<data>
-		j4OwWwdyESUpTUeIhcSIcoZTG9Y=
+		psU3J/JQYaaL7OBADBO+rkcNUtA=
 		</data>
 		<key>Resources/AgentRuntime/_internal/libcrypto.3.dylib</key>
 		<data>
@@ -246,7 +246,7 @@
 		</data>
 		<key>Resources/AgentRuntime/orbit_openclaw_runtime</key>
 		<data>
-		pn29qGzc6FXNIIpFiP6qJLGHY3Q=
+		mK8D5usVMb3F5pJsUssPIgYgsGE=
 		</data>
 		<key>Resources/OpenClaw/action-contract.sh</key>
 		<data>
@@ -332,7 +332,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			IA5D7pwuZTphiSDczkHeY7PSI1s55xprnnCr7sRhF2o=
+			w0CawNrXVkVnB7jVlaJB49U/KxqUIp+Oij6VidfPBCA=
 			</data>
 		</dict>
 		<key>Resources/AgentRuntime/_internal/libcrypto.3.dylib</key>
@@ -703,7 +703,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			QkAb4RKW+iT7Wt3/ztliolb1cdYCwnsJETGKinG4QOY=
+			t8lxXa5ugiGXrSut5mZLBorTh5mGeyUthkFmD28cBdY=
 			</data>
 		</dict>
 		<key>Resources/OpenClaw/action-contract.sh</key>

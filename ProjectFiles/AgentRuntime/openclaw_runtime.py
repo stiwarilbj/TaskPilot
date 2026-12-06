@@ -1132,7 +1132,9 @@ def task_requests_save_or_export(task: str,
 def bridge_call(method: str, display_id: int, **params: Any) -> dict[str, Any]:
     budget = current_budget.get()
     if budget is None:
-        seconds = 30.0 if method == 'act' else 5.0
+        # Native observation allows up to eight seconds for capture and
+        # preparation. Leave time for the result to cross the bridge.
+        seconds = {"act": 30.0, "observe": 12.0}.get(method, 5.0)
         if method == 'act' and params.get('action', {}).get('type') == 'run_command':
             seconds += float(params['action'].get('timeout_seconds', action_default('run_command', 'timeout_seconds')))
         with local_scope(seconds, method):
@@ -1205,7 +1207,8 @@ def bridge_call(method: str, display_id: int, **params: Any) -> dict[str, Any]:
         if context is not None: context.machine.dispatch(params["action_id"])
     # Pass a remaining allowance, never a monotonic timestamp across processes.
     remaining = budget.check(method)
-    params['local_budget_ms'] = max(1, math.floor(remaining * 1000))
+    native_allowance = min(remaining, 8.0) if method == 'observe' else remaining
+    params['local_budget_ms'] = max(1, math.floor(native_allowance * 1000))
     timeout = remaining if timeout is None else min(timeout, remaining)
     try:
         if context is None and working_document_revision is None:
@@ -1248,6 +1251,10 @@ def bridge_call(method: str, display_id: int, **params: Any) -> dict[str, Any]:
         if method != "act":
             if file_digest_check is not None and context is not None and context.ledger is not None:
                 context.ledger.discard_file_digest_proof(file_digest_check, file_digest_proof)
+            if method == "observe" and error.connected and error.code == "transport_request_timeout":
+                raise BridgeReplyLost(
+                    "TaskPilot timed out while capturing the screen. Keep the display awake and try again.",
+                    code=error.code) from error
             raise
         if context is not None: context.machine.reconcile()
         if not error.connected:
@@ -1296,6 +1303,25 @@ def bridge_call(method: str, display_id: int, **params: Any) -> dict[str, Any]:
             _set_task_value("bridge_observation_revision", result.get("observation_revision"))
         return result
     raise NativeProtocolError('bridge_response.result must be an object')
+
+
+def observe_screen(display_id: int) -> dict[str, Any]:
+    """Retry completed capture failures without overlapping a lost reply."""
+    retries = 2
+    while True:
+        try:
+            return bridge_call("observe", display_id)
+        except ActionRejected as error:
+            if error.code not in {"observation_unstable", "local_budget_exhausted"}:
+                raise
+            if retries == 0:
+                raise ActionRejected(
+                    "TaskPilot could not capture a stable screen. Let the display settle and try again.",
+                    error.code, error.details) from error
+        if instruction_correction_pending():
+            raise InstructionSuperseded("A newer correction superseded the screen check")
+        retries -= 1
+        emit("status", message="Retrying the screen capture…")
 
 
 def find_openclaw(explicit_path: str | None = None) -> str:
@@ -2249,11 +2275,15 @@ def verify_expected_effect(display_id: int, before: dict[str, Any], action: dict
                 checked = settling.get('expected_effect') or checked
                 if effect.supported: metrics['effect_checks'] = metrics.get('effect_checks', 0) + settling['polls']
     except (LocalBudgetExpired, ActionRejected) as error:
-        if getattr(error, 'code', None) != 'local_budget_exhausted': raise
-        # Expiry of inspection leaves delivery certainty untouched. No retry,
-        # negative proof, or completion shortcut follows from this result.
-        checked = checked or effect.unknown()
-        result = {**result, 'local_budget': {'reason': 'local_budget_exhausted', 'phase': budget.phase, 'message': str(error)}}
+        if error.code == 'local_budget_exhausted':
+            # Expiry leaves the effect unconfirmed within the original budget.
+            checked = checked or effect.unknown()
+            result = {**result, 'local_budget': {'reason': error.code, 'phase': budget.phase, 'message': str(error)}}
+        elif error.code == 'observation_unstable':
+            # The following planning step will need a fresh capture.
+            result = {**result, 'settling': {'reason': error.code}}
+        else:
+            raise
     # A check's scope is separate from acknowledgement of event delivery.
     # Unrelated changes never turn a supported unmet expectation into success.
     if budget.remaining <= 0 and 'local_budget' not in result:
@@ -4041,9 +4071,15 @@ def verification_checklist_instruction(ledger: TaskEvidenceLedger) -> str:
     return instruction
 
 
-@local_operation(5.0, 'completion_readback')
 def refresh_completion_evidence(display_id: int, ledger: TaskEvidenceLedger,
                                 evidence_guard: EvidenceConsistency, router: TaskModelRouter) -> dict:
+    recheck_completion_evidence(display_id, ledger, evidence_guard, router)
+    return observe_screen(display_id)
+
+
+@local_operation(5.0, 'completion_readback')
+def recheck_completion_evidence(display_id: int, ledger: TaskEvidenceLedger,
+                                evidence_guard: EvidenceConsistency, router: TaskModelRouter) -> None:
     rechecks = ledger.recheck_actions()
     effect_checks = ledger.recheck_effects()
     prior_evidence = [e for e in ledger.evidence.values() if e["valid"] and e["mutable"]]
@@ -4078,8 +4114,7 @@ def refresh_completion_evidence(display_id: int, ledger: TaskEvidenceLedger,
         if captured: evidence_guard.note_native_check(check, captured[-1], prior)
         router.metrics['effect_checks'] = router.metrics.get('effect_checks', 0) + 1
         if checked['outcome'] == 'verified': ledger.record_effect(check, checked['evidence'])
-    observation = bridge_call("observe", display_id)
-    return observation
+    current_budget.get().check("completion_readback")
 
 
 def verify_task_completion(task: str, candidate: dict[str, Any], display_id: int,
@@ -4467,7 +4502,12 @@ class TaskExecution:
                 Phase.VERIFYING: self.verify,
             }
             while c.machine.phase != Phase.DRAINING:
-                handlers[c.machine.phase]()
+                phase = c.machine.phase
+                try:
+                    handlers[phase]()
+                except InstructionSuperseded:
+                    if phase != Phase.OBSERVING or not instruction_correction_pending():
+                        raise
         except BaseException as error:
             ending_fault = report_task_failure(error, "draining")
             c.machine.drain()  # Includes Stop/SystemExit, not just provider errors.
@@ -4566,14 +4606,14 @@ class TaskExecution:
         publish_task_wait("observing", "Checking the current screen",
                           operation_key=f"observation:{c.step}", ledger=c.ledger)
         discard_observation_image(c.observation)
-        c.observation = c.pending_observation if c.pending_observation is not None else bridge_call("observe", c.display_id)
+        c.observation = c.pending_observation if c.pending_observation is not None else observe_screen(c.display_id)
         c.pending_observation = None
         publish_observed_destination(c.observation, c.task, c.step)
         while instruction_correction_pending():
             discard_observation_image(c.observation)
             c.observation = None
             self.apply_pending_correction()
-            c.observation = bridge_call("observe", c.display_id)
+            c.observation = observe_screen(c.display_id)
         while isinstance(c.observation.get("working_document"), dict) and (
                 c.observation["working_document"].get("state") == "needs_reselection" or
                 c.observation["working_document"].get("selection_state") == "needs_reselection"):
@@ -4593,7 +4633,7 @@ class TaskExecution:
             discard_observation_image(c.observation)
             c.observation = None
             self.apply_pending_correction()
-            c.observation = bridge_call("observe", c.display_id)
+            c.observation = observe_screen(c.display_id)
         observed_document = c.observation.get("working_document")
         if isinstance(observed_document, dict):
             c.working_document = observed_document

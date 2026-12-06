@@ -95,6 +95,16 @@ class ScreenSettlingTests(unittest.TestCase):
         self.assertTrue(all(call.args[0] == 'observe' for call in bridge.call_args_list))
         model.assert_not_called()
 
+    def test_unstable_screen_after_launch_keeps_delivery_for_the_next_observation(self):
+        action = dict(type='launch_app', app='Fixture')
+        delivered = dict(outcome='verified', verified=True, verification_scope='app_launched', pid=42)
+        with mock.patch.object(runtime, 'wait_for_screen_change',
+                               side_effect=runtime.ActionRejected('Changing layout', 'observation_unstable')):
+            observation, result = runtime.verify_expected_effect(1, self.baseline, action, delivered, None, None, {})
+        self.assertIsNone(observation)
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['settling']['reason'], 'observation_unstable')
+
     def test_initial_unstable_capture_stops_before_planning_or_actions(self):
         client = mock.Mock(prompt_calls=0, model_switches=0)
         router = runtime.AdaptiveModelRouter(lambda *args, **kwargs: None)
@@ -106,7 +116,7 @@ class ScreenSettlingTests(unittest.TestCase):
              mock.patch.object(runtime, 'emit'):
             with self.assertRaises(runtime.ActionRejected):
                 runtime.run_task('Click the observed button', 1, 'mock', '')
-        bridge.assert_called_once_with('observe', 1)
+        self.assertEqual(bridge.call_args_list, [mock.call('observe', 1)] * 3)
         client.prompt.assert_not_called()
         self.assertEqual(router.metrics['planning'], 0)
         self.assertEqual(router.metrics['model_switches'], 0)

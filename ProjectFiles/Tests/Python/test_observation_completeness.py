@@ -140,7 +140,7 @@ class ObservationCompletenessTests(unittest.TestCase):
                     runtime.bridge_call('observe', 1)
                     self.assertEqual(runtime._bridge_observation_revision, 'current')
                 sent = dict(exchange.call_args.args[2])
-                self.assertTrue(0 < sent.pop('local_budget_ms') <= 5000)
+                self.assertTrue(0 < sent.pop('local_budget_ms') <= 8000)
                 self.assertEqual(sent, dict(observation_keywords=['budget', 'export']))
                 prompt.assert_not_called()
 

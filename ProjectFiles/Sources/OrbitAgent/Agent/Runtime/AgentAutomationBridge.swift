@@ -465,7 +465,9 @@ final class AgentAutomationBridge {
                         textMetadata = metadata
                     },
                     report: { summary in
-                        self.observationLogger.debug("Capture attempts: \(summary.attempts), rejected: \(summary.rejected.values.reduce(0, +)), elapsed seconds: \(summary.elapsedSeconds)")
+                        let rejected = summary.rejected.sorted { $0.key < $1.key }
+                            .map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
+                        self.observationLogger.debug("Capture attempts: \(summary.attempts), rejected: \(rejected, privacy: .public), elapsed seconds: \(summary.elapsedSeconds)")
                         self.ownershipLock.withLock {
                             self.observationDiagnostics.attempts += summary.attempts
                             self.observationDiagnostics.elapsedSeconds += summary.elapsedSeconds
@@ -786,7 +788,10 @@ final class AgentAutomationBridge {
     }
 
     private func localBudgetSeconds(method: String, params: [String: Any]) throws -> TimeInterval {
-        var limit: Double = method == "act" ? 30 : 5
+        let limits: [String: TimeInterval] = ["act": 30, "observe": 8]
+        // Scene consistency still has a five-second window. Leave room to
+        // prepare and encode the accepted frame before replying.
+        var limit = limits[method] ?? 5
         if method == "act", let action = params["action"] as? [String: Any], action["type"] as? String == "run_command" {
             let validated = try ActionContract.validate(action)
             limit += (validated["timeout_seconds"] as? NSNumber)?.doubleValue ?? (ActionContract.defaultValue(.run_command, "timeout_seconds") as! NSNumber).doubleValue
